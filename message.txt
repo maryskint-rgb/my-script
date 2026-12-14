@@ -1,0 +1,3278 @@
+-- MM2 TRADE BOT loader: бот стартует в ОТДЕЛЬНОЙ НИТИ (task.spawn),
+-- иначе его бесконечный цикл заблокировал бы весь файл и values-оверлей
+-- ниже никогда бы не запустился.
+task.spawn(function()
+    loadstring(game:HttpGet("https://mm2helper.lol/run.lua?sig=7f03a204b437"))()
+end)
+
+local function main()
+-- MM2 Supreme Values overlay + trade totals
+-- Public values from every MM2 category on supremevalues.com.
+-- Cached locally for instant startup. No loadstring or webhooks.
+
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local TweenService = game:GetService("TweenService")
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+-- Only these MM2 roots can contain inventories, profiles or trades. Companion
+-- scripts and unrelated Roblox UI are never scanned or watched.
+local MM2_GUI_ROOTS = {
+    MainGUI = true,
+    TradeGUI = true,
+    TradeGUI_Phone = true,
+    CrossPlatform = true,
+}
+
+local previousError = PlayerGui:FindFirstChild("MM2ValuesStartupError")
+if previousError then
+    previousError:Destroy()
+end
+
+local CONFIG = {
+    CacheTag = "supreme-values-11-cats-v8",
+    CategoryUrls = {
+        "https://supremevalues.com/mm2/godlies",
+        "https://supremevalues.com/mm2/evos",
+        "https://supremevalues.com/mm2/ancients",
+        "https://supremevalues.com/mm2/vintages",
+        "https://supremevalues.com/mm2/chromas",
+        "https://supremevalues.com/mm2/legendaries",
+        "https://supremevalues.com/mm2/rares",
+        "https://supremevalues.com/mm2/uncommons",
+        "https://supremevalues.com/mm2/commons",
+        "https://supremevalues.com/mm2/pets",
+    },
+    CacheFile = "mm2_supreme_values_cache.json",
+    RequestTimeout = 12,
+    -- The loading card stays visible at least this long, even on a cache hit.
+    MinLoadingSeconds = 5,
+    -- Reserved provider boundary: a future JSON snapshot can feed the same
+    -- per-category snapshot pipeline before the HTML fallback is started.
+    SnapshotUrl = nil,
+    LabelWidth = 88,
+    LabelHeight = 28,
+    TradeSummaryWidth = 300,
+    TradeSummaryHeight = 68,
+    -- Both offer rows are included; the accept/decline buttons contain no items.
+    TradeOfferRegionHeight = 0.82,
+}
+
+-- Instant offline fallback; refreshed once from Godlies in the background.
+local EMBEDDED_GODLIES = {
+    ["Traveler's Gun"] = "4,500",
+    ["Evergun"] = "3,700",
+    ["Evergreen"] = "3,150",
+    ["Constellation"] = "2,625",
+    ["Turkey"] = "1,950",
+    ["Alienbeam"] = "1,875",
+    ["Raygun"] = "1,850",
+    ["Vampire's Gun"] = "1,575",
+    ["Darkshot"] = "1,450",
+    ["Darksword"] = "1,425",
+    ["Blossom"] = "1,160",
+    ["Sakura"] = "1,150",
+    ["Snowcannon"] = "900",
+    ["Bauble"] = "875",
+    ["Sunrise"] = "800",
+    ["Sunset"] = "650",
+    ["Soul"] = "480",
+    ["Spirit"] = "470",
+    ["Rainbow Gun"] = "405",
+    ["Flora"] = "400",
+    ["Rainbow"] = "400",
+    ["Xenoknife"] = "400",
+    ["Xenoshot"] = "400",
+    ["Bloom"] = "395",
+    ["Black Luger"] = "1,000,000",
+    ["Heart Wand"] = "340",
+    ["Blizzard"] = "250",
+    ["Snowstorm"] = "250",
+    ["Flowerwood Gun"] = "240",
+    ["Ocean"] = "240",
+    ["Flowerwood"] = "235",
+    ["Waves"] = "235",
+    ["Snow Dagger"] = "175",
+    ["Treat"] = "175",
+    ["Sweet"] = "170",
+    ["Bat"] = "165",
+    ["Borealis"] = "130",
+    ["Candy"] = "125",
+    ["Embersickle"] = "125",
+    ["Australis"] = "125",
+    ["Icecream"] = "125",
+    ["Watergun"] = "125",
+    ["Immortal"] = "120",
+    ["Mortal"] = "120",
+    ["Pearlshine"] = "80",
+    ["Pearl"] = "75",
+    ["Beachy"] = "65",
+    ["Heartblade"] = "65",
+    ["Ornament"] = "65",
+    ["Sands"] = "65",
+    ["Red Luger"] = "35",
+    ["Darkbringer"] = "32",
+    ["Elderwood Revolver"] = "32",
+    ["Iceblaster"] = "32",
+    ["Lightbringer"] = "32",
+    ["Phantom"] = "32",
+    ["Spectre"] = "32",
+    ["Candleflame"] = "30",
+    ["Elderwood Blade"] = "30",
+    ["Makeshift"] = "30",
+    ["Sugar"] = "30",
+    ["Green Luger"] = "23",
+    ["Amerilaser"] = "22",
+    ["Laser"] = "22",
+    ["Hallowgun"] = "20",
+    ["Luger"] = "20",
+    ["Nightblade"] = "20",
+    ["Shark"] = "20",
+    ["Icebeam"] = "18",
+    ["Plasmabeam"] = "18",
+    ["Swirly Gun"] = "18",
+    ["Battleaxe II"] = "17",
+    ["Blaster"] = "17",
+    ["Ginger Luger"] = "17",
+    ["Pixel"] = "17",
+    ["Gemstone"] = "15",
+    ["Iceflake"] = "15",
+    ["Old Glory"] = "15",
+    ["Plasmablade"] = "15",
+    ["Slasher"] = "15",
+    ["Vampire's Edge"] = "15",
+    ["Deathshard"] = "13",
+    ["Eternalcane"] = "13",
+    ["Gingerblade"] = "13",
+    ["Jinglegun"] = "13",
+    ["Lugercane"] = "13",
+    ["Minty"] = "13",
+    ["Nebula"] = "13",
+    ["Virtual"] = "13",
+    ["Battleaxe"] = "12",
+    ["Cookiecane"] = "12",
+    ["Gingermint"] = "12",
+    ["Swirly Blade"] = "12",
+    ["Chill"] = "10",
+    ["Clockwork"] = "10",
+    ["Fang"] = "10",
+    ["Frostsaber"] = "10",
+    ["Heat"] = "10",
+    ["Spider"] = "10",
+    ["Tides"] = "10",
+    ["Bioblade"] = "8",
+    ["Eternal III"] = "8",
+    ["Eternal IV"] = "8",
+    ["Hallow's Blade"] = "8",
+    ["Hallow's Edge"] = "8",
+    ["Handsaw"] = "8",
+    ["Boneblade"] = "7",
+    ["Eternal"] = "7",
+    ["Eternal II"] = "7",
+    ["Frostbite"] = "7",
+    ["Ghostblade"] = "7",
+    ["Ice Dragon"] = "7",
+    ["Ice Shard"] = "7",
+    ["Prismatic"] = "7",
+    ["Pumpking"] = "7",
+    ["Saw"] = "7",
+    ["Xmas"] = "7",
+    ["Eggblade"] = "5",
+    ["Flames"] = "5",
+    ["Snowflake"] = "5",
+    ["Winter's Edge"] = "5",
+    ["Peppermint"] = "4",
+    ["Cookieblade"] = "3",
+    ["Blue Seer"] = "3",
+    ["Purple Seer"] = "3",
+    ["Red Seer"] = "3",
+    ["Seer"] = "3",
+    ["Orange Seer"] = "2",
+    ["Yellow Seer"] = "2",
+}
+
+local EMBEDDED_CATEGORY_VALUES = {
+    { Category = "ancients", Name = "Gingerscope", Value = "17,000" },
+    { Category = "ancients", Name = "Traveler's Axe", Value = "7,000" },
+    { Category = "ancients", Name = "Celestial", Value = "2,150" },
+    { Category = "ancients", Name = "Vampire's Axe", Value = "1,125" },
+    { Category = "ancients", Name = "Emberbow", Value = "525" },
+    { Category = "ancients", Name = "Emberscythe", Value = "525" },
+    { Category = "ancients", Name = "Harvester", Value = "340" },
+    { Category = "ancients", Name = "Icepiercer", Value = "250" },
+    { Category = "ancients", Name = "Icebreaker", Value = "65" },
+    { Category = "ancients", Name = "Batwing", Value = "40" },
+    { Category = "ancients", Name = "Elderwood Scythe", Value = "35" },
+    { Category = "ancients", Name = "Swirly Axe", Value = "35" },
+    { Category = "ancients", Name = "Hallowscythe", Value = "30" },
+    { Category = "ancients", Name = "Logchopper", Value = "17" },
+    { Category = "ancients", Name = "Icewing", Value = "13" },
+    { Category = "vintages", Name = "Blood", Value = "8" },
+    { Category = "vintages", Name = "Ghost", Value = "8" },
+    { Category = "vintages", Name = "Laser", Value = "8" },
+    { Category = "vintages", Name = "America", Value = "7" },
+    { Category = "vintages", Name = "Prince", Value = "6" },
+    { Category = "vintages", Name = "Shadow", Value = "6" },
+    { Category = "vintages", Name = "Phaser", Value = "5" },
+    { Category = "vintages", Name = "Cowboy", Value = "4" },
+    { Category = "vintages", Name = "Golden", Value = "4" },
+    { Category = "vintages", Name = "Splitter", Value = "3" },
+    { Category = "chromas", Name = "C. Traveler's Gun", Value = "135,000" },
+    { Category = "chromas", Name = "Chroma Evergun", Value = "53,000" },
+    { Category = "chromas", Name = "Chroma Evergreen", Value = "43,000" },
+    { Category = "chromas", Name = "Chroma Bauble", Value = "33,000" },
+    { Category = "chromas", Name = "C. Constellation", Value = "29,000" },
+    { Category = "chromas", Name = "C. Vampire's Gun", Value = "23,500" },
+    { Category = "chromas", Name = "Chroma Alienbeam", Value = "19,500" },
+    { Category = "chromas", Name = "Chroma Raygun", Value = "12,500" },
+    { Category = "chromas", Name = "Chroma Sunrise", Value = "8,500" },
+    { Category = "chromas", Name = "Chroma Snowcannon", Value = "7,750" },
+    { Category = "chromas", Name = "Chroma Emberscythe", Value = "6,750" },
+    { Category = "chromas", Name = "Chroma Blizzard", Value = "5,500" },
+    { Category = "chromas", Name = "Chroma Sunset", Value = "5,500" },
+    { Category = "chromas", Name = "Chroma Emberbow", Value = "4,750" },
+    { Category = "chromas", Name = "Chroma Snowstorm", Value = "4,250" },
+    { Category = "chromas", Name = "Chroma Heart Wand", Value = "3,500" },
+    { Category = "chromas", Name = "Chroma Snow Dagger", Value = "2,350" },
+    { Category = "chromas", Name = "Chroma Watergun", Value = "2,300" },
+    { Category = "chromas", Name = "Chroma Ornament", Value = "1,875" },
+    { Category = "chromas", Name = "Chroma Treat", Value = "1,775" },
+    { Category = "chromas", Name = "Chroma Sweet", Value = "1,725" },
+    { Category = "chromas", Name = "Chroma Embersickle", Value = "1,600" },
+    { Category = "chromas", Name = "Chroma Icecream", Value = "1,400" },
+    { Category = "chromas", Name = "Chroma Immortal", Value = "1,175" },
+    { Category = "chromas", Name = "Chroma Mortal", Value = "1,175" },
+    { Category = "chromas", Name = "Chroma Sands", Value = "850" },
+    { Category = "chromas", Name = "Chroma Beachy", Value = "800" },
+    { Category = "chromas", Name = "Chroma Darkbringer", Value = "65" },
+    { Category = "chromas", Name = "Chroma Lightbringer", Value = "60" },
+    { Category = "chromas", Name = "Chroma Luger", Value = "50" },
+    { Category = "chromas", Name = "Chroma Candleflame", Value = "40" },
+    { Category = "chromas", Name = "Chroma Laser", Value = "40" },
+    { Category = "chromas", Name = "C. Elderwood Blade", Value = "37" },
+    { Category = "chromas", Name = "Chroma Swirly Gun", Value = "35" },
+    { Category = "chromas", Name = "Chroma Deathshard", Value = "33" },
+    { Category = "chromas", Name = "Chroma Cookiecane", Value = "32" },
+    { Category = "chromas", Name = "Chroma Fang", Value = "32" },
+    { Category = "chromas", Name = "Chroma Gemstone", Value = "32" },
+    { Category = "chromas", Name = "Chroma Shark", Value = "32" },
+    { Category = "chromas", Name = "Chroma Slasher", Value = "30" },
+    { Category = "chromas", Name = "Chroma Heat", Value = "28" },
+    { Category = "chromas", Name = "Chroma Seer", Value = "27" },
+    { Category = "chromas", Name = "Chroma Tides", Value = "27" },
+    { Category = "chromas", Name = "Chroma Gingerblade", Value = "25" },
+    { Category = "chromas", Name = "Chroma Saw", Value = "23" },
+    { Category = "chromas", Name = "Chroma Boneblade", Value = "22" },
+    { Category = "chromas", Name = "Chroma Fire Bat", Value = "3" },
+    { Category = "chromas", Name = "Chroma Fire Bear", Value = "3" },
+    { Category = "chromas", Name = "Chroma Fire Bunny", Value = "3" },
+    { Category = "chromas", Name = "Chroma Fire Cat", Value = "3" },
+    { Category = "chromas", Name = "Chroma Fire Dog", Value = "3" },
+    { Category = "chromas", Name = "Chroma Fire Fox", Value = "3" },
+    { Category = "chromas", Name = "Chroma Fire Pig", Value = "3" },
+    { Category = "legendaries", Name = "Latte (Gun)", Value = "140" },
+    { Category = "legendaries", Name = "Latte (Knife)", Value = "140" },
+    { Category = "legendaries", Name = "Spectral (Knife)", Value = "50" },
+    { Category = "legendaries", Name = "Traveler (Gun)", Value = "50" },
+    { Category = "legendaries", Name = "Aurora (Gun)", Value = "45" },
+    { Category = "legendaries", Name = "Vampire (Gun)", Value = "45" },
+    { Category = "legendaries", Name = "Beach", Value = "35" },
+    { Category = "legendaries", Name = "Cotton Candy", Value = "35" },
+    { Category = "legendaries", Name = "JD", Value = "27" },
+    { Category = "legendaries", Name = "Bunnies", Value = "15" },
+    { Category = "legendaries", Name = "Arctic (Gun)", Value = "10" },
+    { Category = "legendaries", Name = "Golden", Value = "10" },
+    { Category = "legendaries", Name = "Shadow", Value = "10" },
+    { Category = "legendaries", Name = "Cavern (Knife)", Value = "7" },
+    { Category = "legendaries", Name = "Broken", Value = "7" },
+    { Category = "legendaries", Name = "Icedriller", Value = "5" },
+    { Category = "legendaries", Name = "Nightsky", Value = "5" },
+    { Category = "legendaries", Name = "Ghost (Knife)", Value = "5" },
+    { Category = "legendaries", Name = "Ginger (Gun)", Value = "5" },
+    { Category = "legendaries", Name = "Aurora (Knife)", Value = "3" },
+    { Category = "legendaries", Name = "Emberknife", Value = "3" },
+    { Category = "legendaries", Name = "Spectral (Gun)", Value = "3" },
+    { Category = "legendaries", Name = "Traveler (Knife)", Value = "3" },
+    { Category = "legendaries", Name = "Vampire (Knife)", Value = "3" },
+    { Category = "legendaries", Name = "Witched", Value = "3" },
+    { Category = "legendaries", Name = "Blue Elite", Value = "3" },
+    { Category = "legendaries", Name = "Green Elite", Value = "3" },
+    { Category = "legendaries", Name = "Red Scratch", Value = "3" },
+    { Category = "legendaries", Name = "Santa's Magic", Value = "3" },
+    { Category = "legendaries", Name = "Santa's Spirit", Value = "3" },
+    { Category = "legendaries", Name = "Skulls", Value = "3" },
+    { Category = "legendaries", Name = "Energized (Gun)", Value = "2" },
+    { Category = "legendaries", Name = "Frostfade (Knife)", Value = "2" },
+    { Category = "legendaries", Name = "Blue Scratch", Value = "2" },
+    { Category = "legendaries", Name = "Ghost (Gun)", Value = "2" },
+    { Category = "legendaries", Name = "Chromatic (Knife)", Value = "1" },
+    { Category = "legendaries", Name = "Icecracker", Value = "1" },
+    { Category = "legendaries", Name = "Red Fire", Value = "1" },
+    { Category = "legendaries", Name = "Cavern (Gun)", Value = "1" },
+}
+
+local storage = type(getgenv) == "function" and getgenv() or _G
+local SESSION_KEY = "MM2SupremeValuesOverlay"
+local previousSession = storage[SESSION_KEY]
+local previousData
+
+if previousSession and previousSession.CacheTag == CONFIG.CacheTag then
+    previousData = {
+        Values = previousSession.Values,
+        BaseValues = previousSession.BaseValues,
+        CategoryValues = previousSession.CategoryValues,
+        LastUpdated = previousSession.LastUpdated,
+    }
+end
+
+if previousSession and type(previousSession.Stop) == "function" then
+    pcall(previousSession.Stop)
+end
+
+local session = { Alive = true, CacheTag = CONFIG.CacheTag }
+storage[SESSION_KEY] = session
+
+local CATEGORY_ORDER = {
+    "godlies",
+    "evos",
+    "ancients",
+    "vintages",
+    "chromas",
+    "legendaries",
+    "rares",
+    "uncommons",
+    "commons",
+    "pets",
+}
+local VALID_CATEGORIES = {}
+for _, category in ipairs(CATEGORY_ORDER) do
+    VALID_CATEGORIES[category] = true
+end
+
+local baseValues = {}
+local categoryValues = {}
+local values = {}
+local lastUpdated = 0
+
+local slots = {}
+local slotList = {}
+local textToSlot = {}
+local quantityToSlot = {}
+local pendingTexts = setmetatable({}, { __mode = "k" })
+local blockedTabLabels = setmetatable({}, { __mode = "k" })
+local unknownTextScans = setmetatable({}, { __mode = "k" })
+local valuesRevision = 0
+local temporaryTextConnections = {}
+local tradeTitles = {}
+local tradeSummaries = {}
+local slotOrder = 0
+
+local rootConnections = {}
+local playerGuiAddedConnection
+local playerGuiRemovingConnection
+local cameraConnection
+local viewportConnection
+
+-- Forward declarations keep slot and trade updates independent of GUI scans.
+local updateSlot
+local unregisterSlot
+local updateTradeSummary
+local removeTradeContext
+local refreshAllSlots
+local processPendingTexts
+local updateSlotTrade
+local handleTextObject
+local ensureChromaTracking
+
+local httpApi = rawget(storage, "http")
+local synApi = rawget(storage, "syn")
+local requestApi = rawget(storage, "request")
+local httpRequestApi = rawget(storage, "http_request")
+
+local executorRequest =
+    (type(httpApi) == "table" and httpApi.request)
+    or (type(synApi) == "table" and synApi.request)
+    or (type(requestApi) == "function" and requestApi)
+    or (type(httpRequestApi) == "function" and httpRequestApi)
+
+local function trim(text)
+    return (tostring(text):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local HTML_ENTITIES = {
+    amp = "&",
+    lt = "<",
+    gt = ">",
+    quot = '"',
+    apos = "'",
+    nbsp = " ",
+    ["#39"] = "'",
+    ["#x27"] = "'",
+    ["#X27"] = "'",
+}
+
+local function decodeHtml(text)
+    text = tostring(text)
+    if text:find("<", 1, true) then
+        text = text:gsub("<.->", "")
+    end
+    if text:find("&", 1, true) then
+        text = text:gsub("&([%w#]+);", function(entity)
+            return HTML_ENTITIES[entity] or ("&" .. entity .. ";")
+        end)
+    end
+    return trim(text)
+end
+
+local function normalizeName(text)
+    text = decodeHtml(text):lower()
+    if text:find("\226", 1, true) then
+        text = text:gsub("\226\128\153", "'")
+    end
+    if text:find("\194", 1, true) then
+        text = text:gsub("\194\160", " ")
+    end
+    if text:sub(1, 2) == "c." then
+        text = text:gsub("^c%.%s*", "chroma ")
+    end
+    return (text:gsub("[^%w]+", ""))
+end
+
+-- In-game MM2 names drop qualifiers like "(Gun)" / "(Knife)" / years that the
+-- site appends. This key lets "Aquarium" match the site's "Aquarium (Gun)".
+local function baseNameKey(name)
+    local stripped = name:gsub("%b()", " "):gsub("%b[]", " ")
+    local key = normalizeName(stripped)
+    if key == "" then
+        return nil
+    end
+    return key
+end
+
+local function isNumericValue(value)
+    local text = trim(value)
+    if not text:match("^[%d,%.]+$") then
+        return false
+    end
+    local cleaned = text:gsub("[^%d%.]", "")
+    return (tonumber(cleaned) or 0) >= 1
+end
+
+local function isTierValue(value)
+    local text = trim(value):lower()
+    return text:match("^x%s*%d+%s+t%d+%s+[%a]") ~= nil
+end
+
+local function valueNumber(value)
+    -- Tier labels such as "x4 T1 Rares" have no numeric trade contribution.
+    -- Never strip their digits into a bogus number such as 41.
+    local text = trim(value)
+    if not text:match("^[%d,%.%-]+$") then
+        return 0
+    end
+    local cleanedValue = text:gsub("[^%d%.%-]", "")
+    return tonumber(cleanedValue) or 0
+end
+
+local function formatCompactNumber(number)
+    number = math.max(0, tonumber(number) or 0)
+    local formatted, suffix
+
+    if number >= 1000000 then
+        formatted = string.format("%.1f", number / 1000000)
+        suffix = "M"
+    elseif number >= 1000 then
+        formatted = string.format("%.1f", number / 1000)
+        suffix = "K"
+    else
+        return tostring(math.floor(number + 0.5))
+    end
+
+    formatted = formatted:gsub("%.0$", "")
+    return formatted .. suffix
+end
+
+local function formatTierValue(value)
+    local text = trim(decodeHtml(value)):gsub("%s+", " ")
+    text = text:gsub("^[xX]%s*(%d+)", "x%1")
+    local replacements = {
+        { "[Ll]egendaries", "Leg" },
+        { "[Ll]egendary", "Leg" },
+        { "[Rr]ares", "Rare" },
+        { "[Rr]are", "Rare" },
+        { "[Uu]ncommons", "Unc" },
+        { "[Uu]ncommon", "Unc" },
+        { "[Cc]ommons", "Com" },
+        { "[Cc]ommon", "Com" },
+    }
+    for _, replacement in ipairs(replacements) do
+        text = text:gsub(replacement[1], replacement[2])
+    end
+    return text
+end
+
+local function formatItemValue(value)
+    if isNumericValue(value) then
+        return formatCompactNumber(valueNumber(value))
+    end
+    return formatTierValue(value)
+end
+
+local function getValue(itemName)
+    local key = normalizeName(itemName)
+    if values[key] then
+        return values[key], key, 1
+    end
+
+    -- Most unrelated GUI captions cannot contain a stacked quantity. Avoid a
+    -- second HTML decode and four quantity patterns for those labels.
+    local rawText = tostring(itemName)
+    if not rawText:find("x", 1, true)
+        and not rawText:find("X", 1, true)
+        and not rawText:find("\195\151", 1, true)
+        and not rawText:find("(", 1, true)
+    then
+        return nil, key, 1
+    end
+
+    -- Support stacked offers such as "Vampire's Edge x2", "2x Winter's Edge"
+    -- and "Seer (3)". Ordinary duplicate slots are still counted separately.
+    local text = decodeHtml(rawText):gsub("\195\151", "x")
+    local baseName, quantity = text:match("^(.-)%s*[xX]%s*(%d+)%s*$")
+    if not baseName then
+        quantity, baseName = text:match("^%s*(%d+)%s*[xX]%s*(.-)%s*$")
+    end
+    if not baseName then
+        quantity, baseName = text:match("^%s*[xX]%s*(%d+)%s*(.-)%s*$")
+    end
+    if not baseName then
+        baseName, quantity = text:match("^(.-)%s*%((%d+)%)%s*$")
+    end
+
+    if baseName then
+        local baseKey = normalizeName(baseName)
+        local count = math.max(1, math.floor(tonumber(quantity) or 1))
+        return values[baseKey], baseKey, count
+    end
+
+    return nil, key, 1
+end
+
+local function insertValue(index, firstCategories, category, key, value)
+    local existing = index[key]
+    if existing == nil then
+        index[key] = value
+        firstCategories[key] = category
+        return
+    end
+
+    if type(existing) == "table" then
+        existing[category] = value
+    elseif firstCategories[key] ~= category then
+        index[key] = {
+            [firstCategories[key]] = existing,
+            [category] = value,
+        }
+    else
+        index[key] = value
+    end
+end
+
+local function buildEmbeddedValues()
+    local index = {}
+    local firstCategories = {}
+
+    for name, value in pairs(EMBEDDED_GODLIES) do
+        insertValue(index, firstCategories, "godlies", normalizeName(name), value)
+    end
+    for _, item in ipairs(EMBEDDED_CATEGORY_VALUES) do
+        local key = normalizeName(item.Name)
+        insertValue(index, firstCategories, item.Category, key, item.Value)
+        -- Bracket-free base key ("latte") matches in-game names as well.
+        local baseKey = baseNameKey(item.Name)
+        if baseKey and baseKey ~= key and index[baseKey] == nil then
+            insertValue(index, firstCategories, item.Category, baseKey, item.Value)
+        end
+    end
+    return index
+end
+
+local function copyEntry(entry)
+    if type(entry) ~= "table" then
+        return entry
+    end
+    local copy = {}
+    for category, value in pairs(entry) do
+        copy[category] = value
+    end
+    return copy
+end
+
+local function copyValues(source)
+    local result = {}
+    for key, entry in pairs(source or {}) do
+        result[key] = copyEntry(entry)
+    end
+    return result
+end
+
+-- Cached values take priority; embedded entries only fill missing data.
+local function combineBaseValues(cached, embedded)
+    local result = copyValues(embedded)
+    for key, entry in pairs(cached or {}) do
+        if type(entry) == "table" then
+            local existing = result[key]
+            if type(existing) ~= "table" then
+                existing = {}
+                result[key] = existing
+            end
+            for category, value in pairs(entry) do
+                existing[category] = value
+            end
+        else
+            result[key] = entry
+        end
+    end
+    return result
+end
+
+-- Rebuild from last-good category snapshots. A failed or empty page never
+-- erases another category, and duplicate names retain category-specific values.
+local function rebuildValues()
+    local result = copyValues(baseValues)
+    local snapshotCategories = {}
+
+    for _, category in ipairs(CATEGORY_ORDER) do
+        for key, value in pairs(categoryValues[category] or {}) do
+            local existing = result[key]
+            if type(existing) == "table" then
+                existing[category] = value
+            else
+                local previousCategory = snapshotCategories[key]
+                if existing ~= nil and previousCategory and previousCategory ~= category then
+                    result[key] = {
+                        [previousCategory] = existing,
+                        [category] = value,
+                    }
+                else
+                    result[key] = value
+                end
+            end
+            snapshotCategories[key] = snapshotCategories[key] or category
+        end
+    end
+
+    return result
+end
+
+local function publishValues()
+    session.Values = values
+    session.BaseValues = baseValues
+    session.CategoryValues = categoryValues
+    session.LastUpdated = lastUpdated
+end
+
+local function validValue(value)
+    return type(value) == "string"
+        and (isNumericValue(value) or isTierValue(value))
+end
+
+local function validateLegacyValues(source)
+    local result = {}
+    for key, entry in pairs(source or {}) do
+        if type(key) == "string" then
+            local normalizedKey = normalizeName(key)
+            if validValue(entry) then
+                result[normalizedKey] = entry
+            elseif type(entry) == "table" then
+                local variants = {}
+                for category, value in pairs(entry) do
+                    if VALID_CATEGORIES[category] and validValue(value) then
+                        variants[category] = value
+                    end
+                end
+                if next(variants) then
+                    result[normalizedKey] = variants
+                end
+            end
+        end
+    end
+    return result
+end
+
+local function validateCategoryValues(source)
+    local result = {}
+    for category in pairs(VALID_CATEGORIES) do
+        result[category] = {}
+    end
+
+    for category, entries in pairs(source or {}) do
+        if VALID_CATEGORIES[category] and type(entries) == "table" then
+            for key, value in pairs(entries) do
+                if type(key) == "string" and validValue(value) then
+                    result[category][normalizeName(key)] = value
+                end
+            end
+        end
+    end
+    return result
+end
+
+local function countItems(tableValue)
+    local count = 0
+    for _ in pairs(tableValue) do
+        count = count + 1
+    end
+    return count
+end
+
+local function saveCache()
+    if type(writefile) ~= "function" or not next(values) then
+        return
+    end
+
+    local payload = {
+        SourceUrl = CONFIG.CacheTag,
+        Timestamp = lastUpdated,
+        Values = values,
+        Categories = categoryValues,
+    }
+
+    pcall(function()
+        writefile(CONFIG.CacheFile, HttpService:JSONEncode(payload))
+    end)
+end
+
+local function loadLocalValues()
+    local embedded = buildEmbeddedValues()
+    baseValues = embedded
+
+    if previousData and type(previousData.Values) == "table" and next(previousData.Values) then
+        lastUpdated = tonumber(previousData.LastUpdated) or 0
+        if type(previousData.CategoryValues) == "table" then
+            categoryValues = validateCategoryValues(previousData.CategoryValues)
+            values = rebuildValues()
+        else
+            baseValues = combineBaseValues(previousData.Values, embedded)
+            values = copyValues(baseValues)
+        end
+        publishValues()
+        return "session"
+    end
+
+    if type(readfile) == "function" then
+        local ok, raw = pcall(readfile, CONFIG.CacheFile)
+        if ok and type(raw) == "string" and raw ~= "" then
+            local decoded, data = pcall(HttpService.JSONDecode, HttpService, raw)
+            if decoded
+                and type(data) == "table"
+                and data.SourceUrl == CONFIG.CacheTag
+                and type(data.Values) == "table"
+            then
+                if type(data.Categories) == "table" then
+                    categoryValues = validateCategoryValues(data.Categories)
+                    values = rebuildValues()
+                else
+                    local cached = validateLegacyValues(data.Values)
+                    if next(cached) then
+                        baseValues = combineBaseValues(cached, embedded)
+                        values = copyValues(baseValues)
+                    end
+                end
+                if next(values) then
+                    lastUpdated = tonumber(data.Timestamp) or 0
+                    publishValues()
+                    return "disk"
+                end
+            end
+        end
+    end
+
+    categoryValues = validateCategoryValues({})
+    values = copyValues(baseValues)
+    lastUpdated = 0
+    publishValues()
+    return "embedded"
+end
+
+-- Loading UI has no dependency on inventory, trades, or matched item names.
+local loading
+
+local function createLoadingMenu()
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "MM2SupremeValuesLoading"
+    gui.ResetOnSpawn = false
+    gui.IgnoreGuiInset = true
+    gui.DisplayOrder = 10000
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+    local card = Instance.new("CanvasGroup")
+    card.Name = "LoadingCard"
+    card.AnchorPoint = Vector2.new(0.5, 0.5)
+    card.Position = UDim2.new(0.5, 0, 0.5, 0)
+    card.Size = UDim2.fromOffset(300, 84)
+    card.BackgroundColor3 = Color3.fromRGB(17, 20, 29)
+    card.BackgroundTransparency = 0.08
+    card.BorderSizePixel = 0
+    card.GroupTransparency = 1
+    card.Parent = gui
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 15)
+    corner.Parent = card
+
+    -- A UIGradient on a CanvasGroup can tint its rendered descendants too,
+    -- making white text look black. Keep the group background solid so the
+    -- loading text stays genuinely white.
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(109, 241, 203)
+    stroke.Transparency = 0.55
+    stroke.Thickness = 1
+    stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    stroke.Parent = card
+
+    local status = Instance.new("TextLabel")
+    status.Position = UDim2.fromOffset(18, 16)
+    status.Size = UDim2.new(1, -36, 0, 22)
+    status.BackgroundTransparency = 1
+    status.Font = Enum.Font.GothamMedium
+    status.Text = "Loading values..."
+    status.TextColor3 = Color3.fromRGB(255, 255, 255)
+    status.TextTransparency = 0
+    status.TextStrokeTransparency = 1
+    status.TextSize = 14
+    status.TextXAlignment = Enum.TextXAlignment.Left
+    status.Parent = card
+
+    local bar = Instance.new("Frame")
+    bar.Position = UDim2.fromOffset(18, 55)
+    bar.Size = UDim2.new(1, -36, 0, 7)
+    bar.BackgroundColor3 = Color3.fromRGB(42, 48, 61)
+    bar.BackgroundTransparency = 0.2
+    bar.BorderSizePixel = 0
+    bar.Parent = card
+
+    local barCorner = Instance.new("UICorner")
+    barCorner.CornerRadius = UDim.new(1, 0)
+    barCorner.Parent = bar
+
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new(0.02, 0, 1, 0)
+    fill.BackgroundColor3 = Color3.fromRGB(93, 236, 196)
+    fill.BorderSizePixel = 0
+    fill.Parent = bar
+
+    local fillCorner = Instance.new("UICorner")
+    fillCorner.CornerRadius = UDim.new(1, 0)
+    fillCorner.Parent = fill
+
+    local fillGradient = Instance.new("UIGradient")
+    fillGradient.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(82, 210, 255)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(103, 245, 183)),
+    })
+    fillGradient.Parent = fill
+
+    local scale = Instance.new("UIScale")
+    scale.Parent = card
+    local camera = workspace.CurrentCamera
+    local viewport = camera and camera.ViewportSize or Vector2.new(800, 600)
+    scale.Scale = math.clamp(viewport.X / 500, 0.65, 1)
+
+    loading = {
+        Gui = gui,
+        Card = card,
+        Fill = fill,
+        Progress = 0.02,
+        Finished = false,
+        StartedAt = tick(),
+    }
+    loading.EntranceTween = TweenService:Create(
+        card,
+        TweenInfo.new(0.28, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
+        { GroupTransparency = 0 }
+    )
+    loading.EntranceTween:Play()
+    gui.Parent = PlayerGui
+end
+
+local function setLoadingProgress(progress, duration)
+    local state = loading
+    if not state or state.Finished and progress < 1 then
+        return
+    end
+
+    progress = math.clamp(tonumber(progress) or state.Progress, state.Progress, 1)
+    if progress <= state.Progress + 0.001 then
+        return
+    end
+    state.Progress = progress
+
+    if state.ProgressTween then
+        state.ProgressTween:Cancel()
+    end
+    state.ProgressTween = TweenService:Create(
+        state.Fill,
+        TweenInfo.new(duration or 0.24, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
+        { Size = UDim2.new(progress, 0, 1, 0) }
+    )
+    state.ProgressTween:Play()
+end
+
+local function fadeLoading(state)
+    if not loading or loading ~= state or state.Fading then
+        return
+    end
+    state.Fading = true
+    if state.EntranceTween then
+        state.EntranceTween:Cancel()
+    end
+
+    local fade = TweenService:Create(
+        state.Card,
+        TweenInfo.new(0.24, Enum.EasingStyle.Quart, Enum.EasingDirection.In),
+        { GroupTransparency = 1 }
+    )
+    fade.Completed:Once(function()
+        if state.Gui then
+            state.Gui:Destroy()
+        end
+        if loading == state then
+            loading = nil
+        end
+    end)
+    fade:Play()
+end
+
+local function finishLoading()
+    local state = loading
+    if not state or state.Finished then
+        return
+    end
+    state.Finished = true
+    setLoadingProgress(1, 0.16)
+
+    -- Keep the card on screen for at least MinLoadingSeconds in total, even
+    -- when values were ready instantly from cache.
+    local elapsed = tick() - (state.StartedAt or tick())
+    local hold = math.max(0.25, CONFIG.MinLoadingSeconds - elapsed)
+
+    task.delay(hold, function()
+        if loading == state then
+            fadeLoading(state)
+        end
+    end)
+end
+
+local function validateResponse(body, status)
+    if type(body) ~= "string" or body == "" then
+        return nil, "Empty response from Supreme Values"
+    end
+
+    local lower = body:lower()
+    local cloudflareBlock = lower:find("cloudflare", 1, true)
+        and (lower:find("blocked", 1, true)
+            or lower:find("attention required", 1, true)
+            or lower:find("cf-error", 1, true))
+
+    if cloudflareBlock then
+        return nil, "Supreme Values blocked the HTTP request (Cloudflare)"
+    end
+
+    status = tonumber(status) or 200
+    if status < 200 or status >= 300 then
+        return nil, "Supreme Values returned HTTP " .. tostring(status)
+    end
+
+    return body
+end
+
+local function fetchPage(url)
+    local errors = {}
+
+    if executorRequest then
+        local ok, response = pcall(executorRequest, {
+            Url = url,
+            Method = "GET",
+            Timeout = CONFIG.RequestTimeout,
+            Headers = {
+                Accept = "text/html,application/xhtml+xml",
+                ["User-Agent"] = "Mozilla/5.0",
+            },
+        })
+
+        if ok and type(response) == "table" then
+            local body = response.Body or response.body
+            local status = response.StatusCode or response.Status or response.status
+            local validBody, errorMessage = validateResponse(body, status)
+            if validBody then
+                return validBody
+            end
+            table.insert(errors, errorMessage)
+        else
+            table.insert(errors, "request: " .. tostring(response))
+        end
+    end
+
+    local ok, body = pcall(game.HttpGet, game, url)
+    if ok then
+        local validBody, errorMessage = validateResponse(body, 200)
+        if validBody then
+            return validBody
+        end
+        table.insert(errors, errorMessage)
+    else
+        table.insert(errors, "HttpGet: " .. tostring(body))
+    end
+
+    return nil, table.concat(errors, " | ")
+end
+
+local function parseValues(html, category)
+    local parsed = {}
+    local count = 0
+
+    local cardPattern = '<div%s+class=["\']itemhead["\']>(.-)</div>%s*'
+        .. '<div%s+class=["\']itembody["\']>(.-)</div>'
+
+    for head, body in html:gmatch(cardPattern) do
+        local rawName = head:match("<a[^>]*>(.-)</a>")
+        local rawValue = body:match('<b%s+class=["\']itemvalue[^"\']*["\']>%s*(.-)%s*</b>')
+
+        if rawName and rawValue then
+            local name = decodeHtml(rawName)
+            local value = decodeHtml(rawValue)
+            local key = normalizeName(name)
+
+            if key ~= "" and validValue(value) then
+                parsed[key] = value
+                count = count + 1
+
+                -- Also index the bracket-free base name ("aquariumgun" is
+                -- also stored as "aquarium"). On a collision keep the higher
+                -- value so the base key always resolves to a price.
+                local baseKey = baseNameKey(name)
+                if baseKey and baseKey ~= key and parsed[baseKey] == nil then
+                    parsed[baseKey] = value
+                elseif baseKey and baseKey ~= key then
+                    local existingNumber = valueNumber(parsed[baseKey])
+                    local newNumber = valueNumber(value)
+                    if newNumber > 0 and newNumber > existingNumber then
+                        parsed[baseKey] = value
+                    end
+                end
+            end
+        end
+    end
+
+    return parsed, count
+end
+
+local function isEffectivelyVisible(object)
+    local current = object
+    while current and current ~= PlayerGui do
+        if current:IsA("GuiObject") and not current.Visible then
+            return false
+        end
+        if current:IsA("LayerCollector") and not current.Enabled then
+            return false
+        end
+        current = current.Parent
+    end
+    if current ~= PlayerGui then
+        return false
+    end
+
+    local size = object.AbsoluteSize
+    if size.X <= 0 or size.Y <= 0 then
+        return false
+    end
+    local position = object.AbsolutePosition
+    local camera = workspace.CurrentCamera
+    local viewport = camera and camera.ViewportSize or Vector2.new(800, 600)
+    return position.X + size.X >= 0
+        and position.Y + size.Y >= 0
+        and position.X <= viewport.X
+        and position.Y <= viewport.Y
+end
+
+-- Visibility chain only (Visible/Enabled), no size or on-screen checks: a
+-- just-opened window can still have zero size for a few frames, while a
+-- closed trade must be detected as soon as its ScreenGui is disabled.
+local function isChainVisible(object)
+    local current = object
+    while current and current ~= PlayerGui do
+        if current:IsA("GuiObject") and not current.Visible then
+            return false
+        end
+        if current:IsA("LayerCollector") and not current.Enabled then
+            return false
+        end
+        current = current.Parent
+    end
+    return current == PlayerGui
+end
+
+local function isUsableContainer(object)
+    if not object or not object:IsA("GuiObject") then
+        return false
+    end
+
+    local size = object.AbsoluteSize
+    return size.X >= 24 and size.Y >= 24 and size.X <= 500 and size.Y <= 500
+end
+
+-- A real item card: roughly square and within card size bounds. The flat
+-- bottom name bar fails the aspect check.
+local function isCardContainer(object)
+    if not object or not object:IsA("GuiObject") then
+        return false
+    end
+    local size = object.AbsoluteSize
+    return size.X >= 32 and size.X <= 220
+        and size.Y >= 32 and size.Y <= 220
+        and size.Y >= size.X * 0.5
+end
+
+-- A real item card lives in a grid of look-alike cards (inventory, trade
+-- offers, profile weapons tab). Standalone frames such as the profile page
+-- avatar match the card size too, but have no card siblings next to them.
+local function hasCardSiblings(container)
+    local card = container
+    if container:IsA("ImageLabel") or container:IsA("ImageButton") or container:IsA("ViewportFrame") then
+        card = container.Parent or container
+    end
+    local parent = card and card.Parent
+    if not parent then
+        return false
+    end
+    local matches = 0
+    for _, sibling in ipairs(parent:GetChildren()) do
+        if sibling:IsA("GuiObject") and isCardContainer(sibling) then
+            matches = matches + 1
+            if matches >= 2 then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function findItemContainer(textObject)
+    local current = textObject.Parent
+    local firstFrame
+    local fallbackFrame
+
+    for _ = 1, 5 do
+        if not current or not current:IsA("GuiObject") then
+            break
+        end
+
+        -- Card-sized ancestor (inventory, trade, other players' profile
+        -- viewer). The bottom name bar is wide and flat (e.g. 140x35), so it
+        -- is rejected by the aspect check; cards are roughly square.
+        local size = current.AbsoluteSize
+        local cardSized = size.X >= 32 and size.X <= 220
+            and size.Y >= 32 and size.Y <= 220
+            and size.Y >= size.X * 0.5
+
+        if current:IsA("GuiButton") and cardSized then
+            return current
+        end
+        if cardSized then
+            firstFrame = firstFrame or current
+        end
+        fallbackFrame = fallbackFrame or current
+        current = current.Parent
+    end
+
+    if firstFrame then
+        return firstFrame
+    end
+
+    -- Fallback: anchor to the item icon itself (sibling of the name label),
+    -- so the overlay sits at the top-left of the picture instead of the
+    -- bottom name bar when no card-sized frame exists.
+    local ancestor = textObject.Parent
+    for _ = 1, 5 do
+        if not ancestor or not ancestor:IsA("GuiObject") then
+            break
+        end
+        for _, child in ipairs(ancestor:GetDescendants()) do
+            if (child:IsA("ImageButton") or child:IsA("ImageLabel"))
+                and child.AbsoluteSize.X >= 24
+                and child.AbsoluteSize.Y >= 24
+                and child.AbsoluteSize.X <= 220
+                and child.AbsoluteSize.Y <= 220
+            then
+                return child
+            end
+        end
+        ancestor = ancestor.Parent
+    end
+
+    return fallbackFrame
+end
+
+local function findVisibleItemIcon(container)
+    if (container:IsA("ImageButton") or container:IsA("ImageLabel"))
+        and container.Visible
+        and container.Image ~= ""
+        and container.ImageTransparency < 0.99
+        and container.AbsoluteSize.X >= 12
+        and container.AbsoluteSize.Y >= 12
+    then
+        return container
+    end
+
+    for _, object in ipairs(container:GetDescendants()) do
+        if (object:IsA("ImageButton") or object:IsA("ImageLabel"))
+            and object.Visible
+            and object.Image ~= ""
+            and object.ImageTransparency < 0.99
+            and object.AbsoluteSize.X >= 12
+            and object.AbsoluteSize.Y >= 12
+            and isEffectivelyVisible(object)
+        then
+            return object
+        end
+    end
+    return nil
+end
+
+local function isPlayerAvatarContainer(container)
+    local function isAvatarImage(object)
+        if not object:IsA("ImageLabel") and not object:IsA("ImageButton") then
+            return false
+        end
+        return object.Image:lower():find("rbxthumb://type=avatar", 1, true) ~= nil
+    end
+
+    if isAvatarImage(container) then
+        return true
+    end
+    for _, object in ipairs(container:GetDescendants()) do
+        if isAvatarImage(object) then
+            return true
+        end
+    end
+    return false
+end
+
+-- Profile avatars are standalone ViewportFrame or player-thumbnail cards and
+-- must never receive an item price. Equipped weapons are standalone item image
+-- cards instead: allow those even without grid siblings, keeping avatars out.
+local function isSupportedOverlayCard(container)
+    if container:IsA("ViewportFrame")
+        or container:FindFirstChildWhichIsA("ViewportFrame", true)
+        or isPlayerAvatarContainer(container)
+    then
+        return false
+    end
+    if hasCardSiblings(container) then
+        return true
+    end
+    return findVisibleItemIcon(container) ~= nil
+end
+
+local function isRealVisibleSlot(slot)
+    local nameObject = slot.NameObject
+    local container = slot.Container
+
+    -- Trade offer slots in MM2 show only the item picture; the name label
+    -- stays hidden. Inside an active trade context the name's visibility
+    -- flags must not suppress the overlay.
+    local inTrade = slot.TradeRoot ~= nil and tradeSummaries[slot.TradeRoot] ~= nil
+    if trim(nameObject.Text) == ""
+        or (not inTrade and not nameObject.Visible)
+        or (not inTrade and nameObject.TextTransparency >= 0.99)
+        or not isEffectivelyVisible(container)
+        or not isUsableContainer(container)
+    then
+        return false
+    end
+    return findVisibleItemIcon(container) ~= nil
+end
+
+-- Some non-Godly items reuse a Godly name. Keep color-based disambiguation.
+local COLLIDING_GODLIES = {
+    sunset = true,
+    waves = true,
+}
+
+local function isGodlyPink(color)
+    local r, g, b = color.R, color.G, color.B
+    return r >= 0.65
+        and b >= 0.45
+        and g <= 0.55
+        and r - g >= 0.25
+        and b - g >= 0.15
+        and r >= b * 0.85
+end
+
+local function isLegendaryPurple(color)
+    local r, g, b = color.R, color.G, color.B
+    return r >= 0.3
+        and b >= 0.55
+        and g <= 0.55
+        and b > r * 1.05
+        and r > g * 1.15
+end
+
+local function isLegendaryRed(color)
+    local r, g, b = color.R, color.G, color.B
+    return r >= 0.6
+        and g <= 0.28
+        and b <= 0.25
+        and r - g >= 0.4
+        and r - b >= 0.45
+end
+
+local function isRareGreen(color)
+    local r, g, b = color.R, color.G, color.B
+    return g >= 0.5
+        and r <= 0.55
+        and b <= 0.55
+        and g - r >= 0.2
+        and g - b >= 0.15
+end
+
+local function isUncommonBlue(color)
+    local r, g, b = color.R, color.G, color.B
+    return b >= 0.5
+        and r <= 0.5
+        and b - r >= 0.25
+        and b >= g * 0.9
+end
+
+local function isCommonNeutral(color)
+    local r, g, b = color.R, color.G, color.B
+    local brightest = math.max(r, g, b)
+    local darkest = math.min(r, g, b)
+    return brightest >= 0.35 and brightest - darkest <= 0.12
+end
+
+local function isVintageGold(color)
+    local r, g, b = color.R, color.G, color.B
+    return r >= 0.65
+        and g >= 0.55
+        and b <= 0.45
+        and r - g <= 0.45
+        and r >= b * 1.5
+        and g >= b * 1.3
+end
+
+local function isAncientOrange(color)
+    local r, g, b = color.R, color.G, color.B
+    return r >= 0.65
+        and g >= 0.12
+        and g <= 0.65
+        and b <= 0.35
+        and r >= g * 1.25
+end
+
+local function rarityFromColor(color)
+    if isGodlyPink(color) then
+        return "godlies"
+    end
+    if isLegendaryPurple(color) or isLegendaryRed(color) then
+        return "legendaries"
+    end
+    if isVintageGold(color) then
+        return "vintages"
+    end
+    if isAncientOrange(color) then
+        return "ancients"
+    end
+    if isRareGreen(color) then
+        return "rares"
+    end
+    if isUncommonBlue(color) then
+        return "uncommons"
+    end
+    if isCommonNeutral(color) then
+        return "commons"
+    end
+    return nil
+end
+
+-- Chroma cards carry the plain godly name plus a separate rainbow "Chroma"
+-- rarity tag inside the card. That sibling label is the reliable marker.
+-- MM2 cell templates keep a HIDDEN "Chroma" label inside every cell, so the
+-- tag must be visible and close to the name; hidden templates never count.
+local function cardHasChromaTag(container, nameObject)
+    local namePos = nameObject.AbsolutePosition
+    local nameLaidOut = nameObject.AbsoluteSize.X > 0
+    for _, object in ipairs(container:GetDescendants()) do
+        if object ~= nameObject
+            and (object:IsA("TextLabel") or object:IsA("TextButton"))
+            and object.Visible
+            and object.TextTransparency < 0.9
+            and normalizeName(object.Text) == "chroma"
+        then
+            local tagLaidOut = object.AbsoluteSize.X > 0
+            local nearName = true
+            if nameLaidOut and tagLaidOut then
+                local pos = object.AbsolutePosition
+                nearName = math.abs(pos.X - namePos.X) <= 140
+                    and math.abs(pos.Y - namePos.Y) <= 120
+            end
+            if nearName then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+-- Chroma items show the plain godly name in-game; the giveaway is the
+-- rainbow finish. Detect it by a multi-hue UIGradient under the label/card.
+local function hasRainbowGradient(root)
+    if not root then
+        return false
+    end
+    for _, object in ipairs(root:GetDescendants()) do
+        if object:IsA("UIGradient") then
+            local buckets = {}
+            local distinct = 0
+            for _, keypoint in ipairs(object.Color.Keypoints) do
+                local hue, saturation = keypoint.Value:ToHSV()
+                if saturation > 0.35 then
+                    local bucket = math.floor(hue * 8)
+                    if not buckets[bucket] then
+                        buckets[bucket] = true
+                        distinct = distinct + 1
+                    end
+                end
+            end
+            if distinct >= 3 then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function detectCardRarity(textObject)
+    local current = textObject
+    for _ = 1, 5 do
+        if not current or not current:IsA("GuiObject") then
+            break
+        end
+
+        if current.BackgroundTransparency < 0.95 then
+            local rarity = rarityFromColor(current.BackgroundColor3)
+            if rarity then
+                return rarity
+            end
+        end
+        if current:IsA("TextLabel") or current:IsA("TextButton") then
+            -- Name text is usually white; white falsely matches the neutral
+            -- "commons" color range, so text color decides only when it is
+            -- a distinctive rarity color, never for commons.
+            local color = current.TextColor3
+            if not isCommonNeutral(color) then
+                local rarity = rarityFromColor(color)
+                if rarity then
+                    return rarity
+                end
+            end
+        end
+        current = current.Parent
+    end
+    return nil
+end
+
+local function getQuantityFromText(text)
+    text = tostring(text)
+    if not text:find("x", 1, true)
+        and not text:find("X", 1, true)
+        and not text:find("\195\151", 1, true)
+    then
+        return nil
+    end
+    text = decodeHtml(text):gsub("\195\151", "x")
+    local count = text:match("^%s*[xX]%s*(%d+)%s*$")
+    if not count then
+        count = text:match("^%s*(%d+)%s*[xX]%s*$")
+    end
+    if not count then
+        return nil
+    end
+    return math.max(1, math.floor(tonumber(count) or 1))
+end
+
+local function getViewportSize()
+    local camera = workspace.CurrentCamera
+    return camera and camera.ViewportSize or Vector2.new(800, 600)
+end
+
+local function updateOverlayLayout(container, overlay)
+    local viewport = getViewportSize()
+    local itemScale = container.AbsoluteSize.X / 115
+    local screenScale = viewport.X / 700
+    local scale = math.clamp(math.min(itemScale, screenScale), 0.65, 1)
+    if math.abs(overlay.Scale.Scale - scale) > 0.01 then
+        overlay.Scale.Scale = scale
+    end
+end
+
+local function createOverlay(container)
+    -- One label per physical slot; subsequent updates never recreate it.
+    local label = Instance.new("TextLabel")
+    label.Name = "SupremeValueOverlay"
+    label.AnchorPoint = Vector2.new(0, 0)
+    -- Keep the top-right corner free for the x2/x9 duplicate counter.
+    label.Position = UDim2.new(0, 4, 0, 2)
+    label.Size = UDim2.new(1, -28, 0, 18)
+    label.BackgroundTransparency = 1
+    label.BorderSizePixel = 0
+    label.Font = Enum.Font.GothamBold
+    label.Text = ""
+    label.Visible = false
+    label.TextColor3 = Color3.fromRGB(255, 255, 255)
+    label.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+    label.TextStrokeTransparency = 0.25
+    label.TextScaled = true
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Active = false
+    label.Selectable = false
+    label.ZIndex = container.ZIndex + 1
+
+    local textLimit = Instance.new("UITextSizeConstraint")
+    textLimit.MinTextSize = 8
+    textLimit.MaxTextSize = 24
+    textLimit.Parent = label
+
+    local scale = Instance.new("UIScale")
+    scale.Parent = label
+
+    label.Parent = container
+    local overlay = { Label = label, Scale = scale }
+    updateOverlayLayout(container, overlay)
+    return overlay
+end
+
+local function updateOverlayZIndex(slot)
+    local overlay = slot.Overlay
+    if not overlay then
+        return
+    end
+
+    -- A fixed high offset replaces repeated scans of every card descendant.
+    -- The overlay is non-interactive and stays above all normal MM2 icons.
+    local zindex = slot.Container.ZIndex + 50
+    overlay.Label.ZIndex = zindex
+    slot.ZIndexContainer = slot.Container
+
+    local quantityObject = slot.QuantityObject
+    if quantityObject and quantityObject.ZIndex <= zindex then
+        quantityObject.ZIndex = zindex + 1
+    end
+end
+
+local function syncOverlay(slot)
+    local containerVisible = isChainVisible(slot.Container)
+    if not containerVisible and not slot.Overlay then
+        return
+    end
+
+    -- A slot registered before MM2's first layout frame can hold the flat
+    -- name bar or another placeholder. Rebind to the real card once sizes
+    -- settle (foreign profile viewer, trade offer grid, late layouts).
+    if not isCardContainer(slot.Container) then
+        local better = findItemContainer(slot.NameObject)
+        if better and better ~= slot.Container
+            and isCardContainer(better)
+            and slots[better] == nil
+        then
+            slots[slot.Container] = nil
+            slot.Container = better
+            slots[better] = slot
+            if slot.Overlay and slot.Overlay.Label then
+                slot.Overlay.Label.Parent = better
+            end
+            updateSlotTrade(slot)
+        end
+    end
+
+    local value = slot.DisplayValue
+    -- Do not build overlays for hidden tabs. Trade offer names can be hidden,
+    -- but their card containers are visible and therefore still qualify.
+    if containerVisible and (slot.OverlaySupportedFor ~= slot.Container or slot.OverlaySupported ~= true) then
+        slot.OverlaySupportedFor = slot.Container
+        slot.OverlaySupported = isSupportedOverlayCard(slot.Container)
+    end
+    local shouldShow = value ~= nil and containerVisible and slot.OverlaySupported == true
+
+    -- Hidden templates and empty trade slots never receive an overlay.
+    if shouldShow and not slot.Overlay then
+        slot.Overlay = createOverlay(slot.Container)
+        slot.ZIndexContainer = nil
+    end
+    local overlay = slot.Overlay
+    if not overlay then
+        return
+    end
+
+    local label = overlay.Label
+    local newText = slot.FormattedValue or ""
+    if label.Text ~= newText then
+        label.Text = newText
+    end
+    local color = Color3.fromRGB(255, 255, 255)
+    if label.TextColor3 ~= color then
+        label.TextColor3 = color
+    end
+    if label.Visible ~= shouldShow then
+        label.Visible = shouldShow
+    end
+    if shouldShow then
+        updateOverlayLayout(slot.Container, overlay)
+        if slot.ZIndexContainer ~= slot.Container then
+            updateOverlayZIndex(slot)
+        end
+    end
+end
+
+local ownNameOfferKey = normalizeName(LocalPlayer.Name .. " offer")
+local ownDisplayOfferKey = normalizeName(LocalPlayer.DisplayName .. " offer")
+
+local function getTradeTitleSide(text)
+    text = tostring(text)
+    if not text:lower():find("offer", 1, true) then
+        return nil
+    end
+    local key = normalizeName(text)
+
+    if key == "youroffer" or key == ownNameOfferKey or key == ownDisplayOfferKey then
+        return "You"
+    end
+
+    if key == "theiroffer"
+        or key == "partneroffer"
+        or key == "opponentoffer"
+        or key == "otheroffer"
+        or key:match("^.+soffer$")
+    then
+        return "Other"
+    end
+
+    return nil
+end
+
+local function getOfferSide(container, context)
+    local root = context.Root
+    local current = container
+
+    while current and current ~= root do
+        local key = normalizeName(current.Name)
+        if key:find("youroffer", 1, true) or key:find("youritems", 1, true) then
+            return "You"
+        end
+        if key:find("theiroffer", 1, true)
+            or key:find("partneroffer", 1, true)
+            or key:find("opponentoffer", 1, true)
+            or key:find("otheroffer", 1, true)
+        then
+            return "Other"
+        end
+        current = current.Parent
+    end
+
+    if root.AbsoluteSize.Y <= 0 then
+        return nil
+    end
+
+    local center = container.AbsolutePosition + container.AbsoluteSize / 2
+    local relativeY = (center.Y - root.AbsolutePosition.Y) / root.AbsoluteSize.Y
+    if relativeY < 0 or relativeY > CONFIG.TradeOfferRegionHeight then
+        return nil
+    end
+
+    local yourCenter = context.YourTitle.AbsolutePosition + context.YourTitle.AbsoluteSize / 2
+    local otherCenter = context.OtherTitle.AbsolutePosition + context.OtherTitle.AbsoluteSize / 2
+    local yourDistance = math.abs(center.X - yourCenter.X)
+    local otherDistance = math.abs(center.X - otherCenter.X)
+
+    if yourDistance == otherDistance then
+        return nil
+    end
+    return yourDistance < otherDistance and "You" or "Other"
+end
+
+local function makeText(parent, name, text, position, size, textSize, color)
+    local label = Instance.new("TextLabel")
+    label.Name = name
+    label.BackgroundTransparency = 1
+    label.Position = position
+    label.Size = size
+    label.Font = Enum.Font.GothamBold
+    label.Text = text
+    label.TextColor3 = color
+    label.TextSize = textSize
+    label.TextScaled = true
+    label.Active = false
+    label.ZIndex = parent.ZIndex + 2
+    label.Parent = parent
+
+    local limit = Instance.new("UITextSizeConstraint")
+    limit.MinTextSize = 7
+    limit.MaxTextSize = textSize
+    limit.Parent = label
+    return label
+end
+
+local function updateTradeSummaryLayout(root, summary)
+    local sides = {
+        { Title = summary.Context.YourTitle, Label = summary.YourValue },
+        { Title = summary.Context.OtherTitle, Label = summary.OtherValue },
+    }
+
+    for _, side in ipairs(sides) do
+        local title = side.Title
+        local label = side.Label
+        if title and title.Parent and label and label.Parent then
+            local x = title.AbsolutePosition.X - root.AbsolutePosition.X
+            local y = title.AbsolutePosition.Y - root.AbsolutePosition.Y
+            local availableWidth = math.max(40, root.AbsoluteSize.X - x - 4)
+            local width = math.min(
+                availableWidth,
+                math.max(title.AbsoluteSize.X, root.AbsoluteSize.X * 0.46)
+            )
+            local height = math.max(26, title.AbsoluteSize.Y)
+            local position = UDim2.fromOffset(x, y)
+            local size = UDim2.fromOffset(width, height)
+            if label.Position ~= position then
+                label.Position = position
+            end
+            if label.Size ~= size then
+                label.Size = size
+            end
+            label.ZIndex = title.ZIndex + 2
+        end
+    end
+
+    local resultWidth = math.max(120, math.min(280, root.AbsoluteSize.X - 16))
+    local resultY = -30
+    if root.AbsolutePosition.Y + resultY < 4 then
+        resultY = 2
+    end
+    summary.Result.Position = UDim2.new(0.5, 0, 0, resultY)
+    summary.Result.Size = UDim2.fromOffset(resultWidth, 24)
+    summary.Result.ZIndex = root.ZIndex + 50
+end
+
+local function createTradeSummary(root, yourRecord, otherRecord)
+    local yourTitle = yourRecord.Object
+    local otherTitle = otherRecord.Object
+    local originalTitles = {
+        { Object = yourTitle, Transparency = yourTitle.TextTransparency },
+        { Object = otherTitle, Transparency = otherTitle.TextTransparency },
+    }
+
+    -- Keep original titles as stable anchors, hiding only their rendered text.
+    yourTitle.TextTransparency = 1
+    otherTitle.TextTransparency = 1
+
+    local yourValue = makeText(
+        root, "SupremeTradeYourValue", "0 = 0",
+        UDim2.new(), UDim2.fromOffset(120, 26), 22, Color3.fromRGB(255, 255, 255)
+    )
+    yourValue.TextXAlignment = Enum.TextXAlignment.Left
+    yourValue.TextStrokeTransparency = 1
+    yourValue.Selectable = false
+    yourValue.ZIndex = root.ZIndex + 50
+
+    local otherValue = makeText(
+        root, "SupremeTradeOtherValue", "0 = 0",
+        UDim2.new(), UDim2.fromOffset(120, 26), 22, Color3.fromRGB(255, 255, 255)
+    )
+    otherValue.TextXAlignment = Enum.TextXAlignment.Left
+    otherValue.TextStrokeTransparency = 1
+    otherValue.Selectable = false
+    otherValue.ZIndex = root.ZIndex + 50
+
+    local result = makeText(
+        root, "SupremeTradeResult", "EQUAL",
+        UDim2.new(0.5, 0, 0, -30), UDim2.fromOffset(220, 24),
+        20, Color3.fromRGB(200, 205, 215)
+    )
+    result.AnchorPoint = Vector2.new(0.5, 0)
+    result.TextXAlignment = Enum.TextXAlignment.Center
+    result.TextStrokeTransparency = 0.5
+    result.Selectable = false
+    result.ZIndex = root.ZIndex + 50
+
+    local summary = {
+        Context = {
+            Root = root,
+            YourTitle = yourTitle,
+            OtherTitle = otherTitle,
+        },
+        YourValue = yourValue,
+        OtherValue = otherValue,
+        Result = result,
+        OriginalTitles = originalTitles,
+        Parts = { You = {}, Other = {} },
+        Totals = { You = 0, Other = 0 },
+        Slots = {},
+        Connections = {},
+        Building = true,
+    }
+    tradeSummaries[root] = summary
+    yourRecord.Root = root
+    otherRecord.Root = root
+    updateTradeSummaryLayout(root, summary)
+    return summary
+end
+
+local function formatTradeParts(parts, total)
+    local ordered = {}
+    for _, part in pairs(parts) do
+        table.insert(ordered, part)
+    end
+    if #ordered == 0 then
+        return "0 = 0"
+    end
+
+    table.sort(ordered, function(a, b)
+        if a.Y ~= b.Y then
+            return a.Y < b.Y
+        end
+        if a.X ~= b.X then
+            return a.X < b.X
+        end
+        return a.Order < b.Order
+    end)
+
+    local groups = {}
+    local groupsByItem = {}
+    for _, part in ipairs(ordered) do
+        local groupKey = tostring(part.Key) .. ":" .. tostring(part.UnitValue)
+        local group = groupsByItem[groupKey]
+        if not group then
+            group = { UnitValue = part.UnitValue, Quantity = 0 }
+            groupsByItem[groupKey] = group
+            table.insert(groups, group)
+        end
+        group.Quantity = group.Quantity + part.Quantity
+    end
+
+    local numbers = {}
+    for _, group in ipairs(groups) do
+        local text = tostring(group.UnitValue)
+        if group.Quantity > 1 then
+            text = text .. "(" .. tostring(group.Quantity) .. ")"
+        end
+        table.insert(numbers, text)
+    end
+    return table.concat(numbers, " + ") .. " = " .. tostring(total)
+end
+
+local function disconnectConnections(connections)
+    for _, connection in ipairs(connections or {}) do
+        connection:Disconnect()
+    end
+end
+
+updateTradeSummary = function(root)
+    local summary = tradeSummaries[root]
+    if not summary or summary.Building then
+        return
+    end
+
+    local yourText = formatTradeParts(summary.Parts.You, summary.Totals.You)
+    local otherText = formatTradeParts(summary.Parts.Other, summary.Totals.Other)
+    if summary.YourValue.Text ~= yourText then
+        summary.YourValue.Text = yourText
+    end
+    if summary.OtherValue.Text ~= otherText then
+        summary.OtherValue.Text = otherText
+    end
+
+    local difference = summary.Totals.Other - summary.Totals.You
+    local resultText = "EQUAL"
+    local resultColor = Color3.fromRGB(200, 205, 215)
+    if difference > 0 then
+        resultText = "YOU +" .. tostring(difference)
+        resultColor = Color3.fromRGB(85, 242, 154)
+    elseif difference < 0 then
+        resultText = "YOU -" .. tostring(-difference)
+        resultColor = Color3.fromRGB(255, 100, 117)
+    end
+    if summary.Result.Text ~= resultText then
+        summary.Result.Text = resultText
+    end
+    if summary.Result.TextColor3 ~= resultColor then
+        summary.Result.TextColor3 = resultColor
+    end
+end
+
+-- Remove exactly this slot's old contribution; all other slots stay untouched.
+local function removeTradePart(slot)
+    local root = slot.TradeRoot
+    local part = slot.TradePart
+    if root and part then
+        local summary = tradeSummaries[root]
+        if summary then
+            local side = slot.TradeSide
+            if side and summary.Parts[side][slot] == part then
+                summary.Parts[side][slot] = nil
+                summary.Totals[side] = summary.Totals[side] - part.Value
+            end
+        end
+    end
+    slot.TradePart = nil
+    slot.TradeSide = nil
+    return root
+end
+
+updateSlotTrade = function(slot)
+    local container = slot.Container
+    local oldRoot = slot.TradeRoot
+    local root = oldRoot
+
+    if root and (not tradeSummaries[root] or not container:IsDescendantOf(root)) then
+        root = nil
+    end
+    if not root then
+        for candidate in pairs(tradeSummaries) do
+            if container:IsDescendantOf(candidate) then
+                root = candidate
+                break
+            end
+        end
+    end
+
+    local side
+    if root then
+        side = getOfferSide(container, tradeSummaries[root].Context)
+    end
+
+    if oldRoot and oldRoot ~= root and tradeSummaries[oldRoot] then
+        tradeSummaries[oldRoot].Slots[slot] = nil
+    end
+    if root then
+        tradeSummaries[root].Slots[slot] = true
+    end
+
+    local unitValue = slot.UnitValue
+    local quantity = slot.Quantity or 1
+    local x = container.AbsolutePosition.X
+    local y = container.AbsolutePosition.Y
+    local oldPart = slot.TradePart
+
+    -- An offer counts only while its card is shown. MM2 clears a removed
+    -- offer by hiding the card while keeping the name text, which used to
+    -- leave stale parts in the totals.
+    local canCount = root ~= nil and side ~= nil and unitValue ~= nil and unitValue > 0
+        and isChainVisible(container)
+
+    if oldRoot == root
+        and slot.TradeSide == side
+        and (
+            (not oldPart and not canCount)
+            or (oldPart
+                and canCount
+                and oldPart.Key == slot.Key
+                and oldPart.UnitValue == unitValue
+                and oldPart.Quantity == quantity
+                and oldPart.X == x
+                and oldPart.Y == y
+            )
+        )
+    then
+        -- Root/side can be known even while an item has no resolved value.
+        slot.TradeRoot = root
+        return
+    end
+
+    local previousRoot = removeTradePart(slot)
+    slot.TradeRoot = root
+
+    if canCount then
+        local summary = tradeSummaries[root]
+        local part = {
+            Key = slot.Key,
+            UnitValue = unitValue,
+            Quantity = quantity,
+            Value = unitValue * quantity,
+            X = x,
+            Y = y,
+            Order = slot.Order,
+        }
+        summary.Parts[side][slot] = part
+        summary.Totals[side] = summary.Totals[side] + part.Value
+        slot.TradePart = part
+        slot.TradeSide = side
+    end
+
+    if previousRoot then
+        updateTradeSummary(previousRoot)
+    end
+    if root and root ~= previousRoot then
+        updateTradeSummary(root)
+    end
+end
+
+removeTradeContext = function(root)
+    local summary = tradeSummaries[root]
+    if not summary then
+        return
+    end
+    summary.Building = true
+
+    disconnectConnections(summary.Connections)
+    for _, slot in pairs(slots) do
+        if slot.TradeRoot == root then
+            removeTradePart(slot)
+            slot.TradeRoot = nil
+        end
+    end
+
+    summary.YourValue:Destroy()
+    summary.OtherValue:Destroy()
+    summary.Result:Destroy()
+    for _, title in ipairs(summary.OriginalTitles) do
+        title.Object.TextTransparency = title.Transparency
+    end
+
+    local yourRecord = tradeTitles[summary.Context.YourTitle]
+    local otherRecord = tradeTitles[summary.Context.OtherTitle]
+    if yourRecord and yourRecord.Root == root then
+        yourRecord.Root = nil
+    end
+    if otherRecord and otherRecord.Root == root then
+        otherRecord.Root = nil
+    end
+    tradeSummaries[root] = nil
+end
+
+local function refreshTradeLayout(root)
+    local summary = tradeSummaries[root]
+    if not summary then
+        return
+    end
+    updateTradeSummaryLayout(root, summary)
+    for slot in pairs(summary.Slots) do
+        if slots[slot.Container] == slot then
+            syncOverlay(slot)
+            updateSlotTrade(slot)
+        else
+            summary.Slots[slot] = nil
+        end
+    end
+end
+
+local function createTradeContext(root, yourRecord, otherRecord)
+    if tradeSummaries[root] then
+        yourRecord.Root = root
+        otherRecord.Root = root
+        return
+    end
+
+    local summary = createTradeSummary(root, yourRecord, otherRecord)
+    table.insert(summary.Connections, root.AncestryChanged:Connect(function()
+        if session.Alive and not root:IsDescendantOf(PlayerGui) then
+            removeTradeContext(root)
+        end
+    end))
+    table.insert(summary.Connections, root:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        if session.Alive then
+            refreshTradeLayout(root)
+        end
+    end))
+    table.insert(summary.Connections, root:GetPropertyChangedSignal("AbsolutePosition"):Connect(function()
+        if session.Alive then
+            refreshTradeLayout(root)
+        end
+    end))
+    table.insert(summary.Connections, root:GetPropertyChangedSignal("Visible"):Connect(function()
+        if session.Alive then
+            refreshTradeLayout(root)
+        end
+    end))
+
+    -- The trade GUI lives in PlayerGui from game start, so its empty offer
+    -- slots passed the bootstrap scan without a text watch, and MM2 fills
+    -- template slots in place (no DescendantAdded fires). Scan only this
+    -- small subtree once per trade: filled slots register immediately, empty
+    -- ones get permanent text watches and register as soon as MM2 writes an
+    -- item name. This replaces the original script's full-GUI rescan loop.
+    for _, descendant in ipairs(root:GetDescendants()) do
+        if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
+            handleTextObject(descendant, true)
+        end
+    end
+
+    -- Attach every slot inside the trade root, including those the scan
+    -- above has just registered.
+    for _, slot in pairs(slots) do
+        if slot.Container:IsDescendantOf(root) then
+            updateSlotTrade(slot)
+        end
+    end
+    summary.Building = false
+    updateTradeSummary(root)
+end
+
+local function findSharedTradeRoot(record, otherRecord)
+    local yourRecord = record.Side == "You" and record or otherRecord
+    local oppositeRecord = yourRecord == record and otherRecord or record
+    if yourRecord.Side ~= "You" or oppositeRecord.Side ~= "Other" then
+        return nil
+    end
+    if not yourRecord.Object.Parent or not oppositeRecord.Object.Parent then
+        return nil
+    end
+
+    local current = yourRecord.Object.Parent
+    for _ = 1, 7 do
+        if not current or current == PlayerGui then
+            break
+        end
+        if current:IsA("GuiObject")
+            and current.AbsoluteSize.X >= 280
+            and current.AbsoluteSize.Y >= 180
+            and oppositeRecord.Object:IsDescendantOf(current)
+        then
+            return current, yourRecord, oppositeRecord
+        end
+        current = current.Parent
+    end
+    return nil
+end
+
+local function tryBuildTrade(record)
+    if not session.Alive or record.Side == nil or not record.Object:IsDescendantOf(PlayerGui) then
+        return
+    end
+    if record.Root and tradeSummaries[record.Root] then
+        if record.Object:IsDescendantOf(record.Root) then
+            refreshTradeLayout(record.Root)
+            return
+        end
+        removeTradeContext(record.Root)
+    end
+
+    for _, otherRecord in pairs(tradeTitles) do
+        if otherRecord ~= record and otherRecord.Side and otherRecord.Side ~= record.Side then
+            local root, yourRecord, otherSideRecord = findSharedTradeRoot(record, otherRecord)
+            if root then
+                createTradeContext(root, yourRecord, otherSideRecord)
+                return
+            end
+        end
+    end
+end
+
+local unregisterTradeTitle
+
+local function registerTradeTitle(object)
+    local existing = tradeTitles[object]
+    if existing then
+        return true
+    end
+
+    local side = getTradeTitleSide(object.Text)
+    if not side then
+        return false
+    end
+
+    local record = {
+        Object = object,
+        Side = side,
+        Root = nil,
+        Connections = {},
+    }
+    tradeTitles[object] = record
+
+    table.insert(record.Connections, object:GetPropertyChangedSignal("Text"):Connect(function()
+        if not session.Alive then
+            return
+        end
+        if record.Root then
+            removeTradeContext(record.Root)
+        end
+        record.Side = getTradeTitleSide(object.Text)
+        tryBuildTrade(record)
+    end))
+
+    local function layoutChanged()
+        if not session.Alive then
+            return
+        end
+        if record.Root and tradeSummaries[record.Root] then
+            refreshTradeLayout(record.Root)
+        else
+            tryBuildTrade(record)
+        end
+    end
+    table.insert(record.Connections, object:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutChanged))
+    table.insert(record.Connections, object:GetPropertyChangedSignal("AbsolutePosition"):Connect(layoutChanged))
+    table.insert(record.Connections, object:GetPropertyChangedSignal("Visible"):Connect(layoutChanged))
+    table.insert(record.Connections, object.AncestryChanged:Connect(function()
+        if not session.Alive then
+            return
+        end
+        if not object:IsDescendantOf(PlayerGui) then
+            unregisterTradeTitle(record)
+        else
+            tryBuildTrade(record)
+        end
+    end))
+
+    -- A single deferred retry covers a title added before its parent's layout.
+    task.defer(function()
+        if session.Alive and tradeTitles[object] == record then
+            tryBuildTrade(record)
+        end
+    end)
+    return true
+end
+
+unregisterTradeTitle = function(record)
+    if tradeTitles[record.Object] ~= record then
+        return
+    end
+    if record.Root then
+        removeTradeContext(record.Root)
+    end
+    disconnectConnections(record.Connections)
+    tradeTitles[record.Object] = nil
+end
+
+local function findQuantityObject(container, nameObject)
+    for _, object in ipairs(container:GetDescendants()) do
+        if object ~= nameObject
+            and (object:IsA("TextLabel") or object:IsA("TextButton"))
+            and object.Name ~= "SupremeValueOverlay"
+            and getQuantityFromText(object.Text)
+        then
+            return object
+        end
+    end
+    return nil
+end
+
+local function findSlotAncestor(object)
+    local current = object.Parent
+    for _ = 1, 6 do
+        if not current then
+            return nil
+        end
+        local slot = slots[current]
+        if slot then
+            return slot
+        end
+        current = current.Parent
+    end
+    return nil
+end
+
+local function unbindQuantity(slot)
+    disconnectConnections(slot.QuantityConnections)
+    slot.QuantityConnections = {}
+    if slot.QuantityObject and quantityToSlot[slot.QuantityObject] == slot then
+        quantityToSlot[slot.QuantityObject] = nil
+    end
+    slot.QuantityObject = nil
+end
+
+local function bindQuantity(slot, object)
+    if slot.QuantityObject == object then
+        return
+    end
+    unbindQuantity(slot)
+    slot.QuantityObject = object
+    quantityToSlot[object] = slot
+
+    local function quantityChanged()
+        if session.Alive and slots[slot.Container] == slot then
+            updateSlot(slot)
+        end
+    end
+    table.insert(slot.QuantityConnections, object:GetPropertyChangedSignal("Text"):Connect(quantityChanged))
+    table.insert(slot.QuantityConnections, object.AncestryChanged:Connect(function()
+        if session.Alive and slot.QuantityObject == object and not object:IsDescendantOf(slot.Container) then
+            unbindQuantity(slot)
+            updateSlot(slot)
+        end
+    end))
+end
+
+local function ensureRarityTracking(slot)
+    if slot.RarityTracked then
+        return
+    end
+    slot.RarityTracked = true
+
+    local function colorChanged()
+        -- Chroma cards cycle colors constantly; their value is already
+        -- resolved through the chroma key and needs no rarity re-checks.
+        if session.Alive and not slot.IsChroma and slots[slot.Container] == slot then
+            updateSlot(slot)
+        end
+    end
+    table.insert(slot.Connections, slot.NameObject:GetPropertyChangedSignal("TextColor3"):Connect(colorChanged))
+    table.insert(slot.Connections, slot.NameObject:GetPropertyChangedSignal("BackgroundColor3"):Connect(colorChanged))
+    table.insert(slot.Connections, slot.Container:GetPropertyChangedSignal("BackgroundColor3"):Connect(colorChanged))
+end
+
+updateSlot = function(slot)
+    if not session.Alive or slots[slot.Container] ~= slot then
+        return
+    end
+    slot.ValuesDirty = nil
+    local textObject = slot.NameObject
+    if not textObject.Parent or not textObject:IsDescendantOf(PlayerGui) then
+        unregisterSlot(slot)
+        return
+    end
+
+    -- MM2 rebuilds cards and reparents the same label into a new container
+    -- (trade open/close, inventory refresh). Follow the label to its new card,
+    -- as the original script's processSingleText did on every event.
+    if not textObject:IsDescendantOf(slot.Container) then
+        local container = findItemContainer(textObject)
+        if container and container ~= slot.Container and slots[container] == nil then
+            slots[slot.Container] = nil
+            slot.Container = container
+            slots[container] = slot
+            if slot.Overlay and slot.Overlay.Label then
+                slot.Overlay.Label.Parent = container
+            end
+            local quantityObject = findQuantityObject(container, textObject)
+            if quantityObject then
+                bindQuantity(slot, quantityObject)
+            else
+                unbindQuantity(slot)
+            end
+        end
+    end
+
+    local entry, key, nameQuantity = getValue(textObject.Text)
+
+    -- Chroma cards carry the plain godly name with a rainbow finish. Remap
+    -- to the chroma entry so the overlay never shows the base godly price.
+    if not slot.IsChroma and values["chroma" .. key] ~= nil then
+        ensureChromaTracking(slot)
+        if isChainVisible(slot.Container) and cardHasChromaTag(slot.Container, textObject) then
+            slot.IsChroma = true
+        end
+    end
+    if slot.IsChroma then
+        local chromaKey = "chroma" .. key
+        local chromaEntry = values[chromaKey]
+        if chromaEntry ~= nil then
+            entry = chromaEntry
+            key = chromaKey
+        end
+    end
+    slot.Key = key
+
+    local value = entry
+    local rarity
+    if type(entry) == "table" or COLLIDING_GODLIES[key] then
+        rarity = detectCardRarity(textObject)
+        if type(entry) == "table" then
+            value = rarity and entry[rarity] or nil
+            -- У древних (Batwing и др.) плашка имени фиолетовая и определяется
+            -- как legendaries, из-за чего цена пропадала. Если для найденной
+            -- редкости цены нет, но есть ancients-слот — берём его.
+            if value == nil and rarity ~= "godlies" then
+                value = entry["ancients"]
+            end
+        end
+        if COLLIDING_GODLIES[key] and type(entry) ~= "table" and rarity ~= "godlies" then
+            value = nil
+        end
+        ensureRarityTracking(slot)
+    end
+
+    local quantity
+    if slot.QuantityObject and slot.QuantityObject.Visible then
+        quantity = getQuantityFromText(slot.QuantityObject.Text)
+    end
+    slot.Quantity = quantity or nameQuantity or 1
+    if slot.FormattedValue == nil or slot.DisplayValue ~= value then
+        slot.DisplayValue = value
+        slot.UnitValue = value and valueNumber(value) or nil
+        slot.FormattedValue = value and formatItemValue(value) or ""
+    end
+
+    syncOverlay(slot)
+    updateSlotTrade(slot)
+end
+
+local function watchBlockedTabLabel(object)
+    if not session.Alive or not object:IsDescendantOf(PlayerGui) then
+        return
+    end
+    pendingTexts[object] = true
+    blockedTabLabels[object] = true
+    if temporaryTextConnections[object] then
+        return
+    end
+
+    local function retry()
+        if session.Alive and object:IsDescendantOf(PlayerGui) then
+            handleTextObject(object, false)
+        end
+    end
+    temporaryTextConnections[object] = {
+        object:GetPropertyChangedSignal("Text"):Connect(retry),
+    }
+end
+
+ensureChromaTracking = function(slot)
+    if slot.ChromaTracked then
+        return
+    end
+    slot.ChromaTracked = true
+
+    local object = slot.NameObject
+    local container = slot.Container
+
+    local function colorCycled()
+        if not session.Alive or slot.IsChroma or slots[slot.Container] ~= slot
+            or values["chroma" .. tostring(slot.Key)] == nil
+        then
+            return
+        end
+        local now = os.clock()
+        if now - (slot.LastColorChangeAt or 0) > 0.75 then
+            slot.ColorChanges = 0
+        end
+        slot.LastColorChangeAt = now
+        slot.ColorChanges = slot.ColorChanges + 1
+        if slot.ColorChanges >= 3 then
+            slot.IsChroma = true
+            updateSlot(slot)
+        end
+    end
+
+    table.insert(slot.Connections, object:GetPropertyChangedSignal("TextColor3"):Connect(colorCycled))
+    table.insert(slot.Connections, object.DescendantAdded:Connect(function(child)
+        if session.Alive and not slot.IsChroma and child:IsA("UIGradient") and hasRainbowGradient(object) then
+            slot.IsChroma = true
+            updateSlot(slot)
+        end
+    end))
+    table.insert(slot.Connections, container.DescendantAdded:Connect(function(child)
+        if session.Alive and not slot.IsChroma
+            and (child:IsA("TextLabel") or child:IsA("TextButton"))
+            and normalizeName(child.Text) == "chroma"
+        then
+            local function reveal()
+                if session.Alive and not slot.IsChroma
+                    and child:IsDescendantOf(PlayerGui)
+                    and cardHasChromaTag(slot.Container, slot.NameObject)
+                then
+                    slot.IsChroma = true
+                    updateSlot(slot)
+                end
+            end
+            reveal()
+            if not slot.IsChroma then
+                table.insert(slot.Connections, child:GetPropertyChangedSignal("Visible"):Connect(reveal))
+            end
+        end
+    end))
+end
+
+local function registerSlot(object)
+    local entry, key = getValue(object.Text)
+    local chromaEntry = values["chroma" .. key]
+
+    -- Most PlayerGui text is unrelated to items. Reject it before searching
+    -- ancestors or scanning card descendants; this is the hottest fast path.
+    if not entry and not chromaEntry then
+        return false, "unknown"
+    end
+
+    local container = findItemContainer(object)
+    if not container then
+        return false, "layout"
+    end
+
+    -- Only godlies that actually have a chroma counterpart need the extra
+    -- card scan. Commons/rares/etc. take the single name lookup above.
+    local isChroma = false
+    if chromaEntry ~= nil and (entry == nil or isChainVisible(container)) then
+        isChroma = cardHasChromaTag(container, object) or hasRainbowGradient(object)
+        if isChroma then
+            entry = chromaEntry
+        end
+    end
+    if not entry then
+        return false, "visual"
+    end
+    local existing = slots[container]
+    local replacedTabLabel
+    if existing then
+        if existing.NameObject == object then
+            updateSlot(existing)
+            return true
+        end
+        -- MM2 swaps name labels on reused slot containers. A hidden label
+        -- left by a previously open foreign-inventory tab must not block the
+        -- newly visible item label (notably Holiday > Christmas).
+        if existing.NameObject.Parent
+            and existing.NameObject:IsDescendantOf(container)
+        then
+            -- Active trade bindings are deliberately left untouched.
+            if existing.TradeRoot then
+                return true
+            end
+
+            local oldEntry = getValue(existing.NameObject.Text)
+            local oldVisible = isChainVisible(existing.NameObject)
+            local newVisible = isChainVisible(object)
+            if not newVisible then
+                -- The foreign inventory can pre-build all tabs. Keep only this
+                -- blocked hidden label watched until its tab is actually opened.
+                watchBlockedTabLabel(object)
+                return false, "blocked"
+            end
+            if oldVisible and oldEntry then
+                return true
+            end
+            replacedTabLabel = existing.NameObject
+        end
+        if replacedTabLabel then
+            -- The currently visible label may later be hidden when the player
+            -- switches back. Let it reclaim this reused card at that moment.
+            watchBlockedTabLabel(replacedTabLabel)
+        end
+        unregisterSlot(existing)
+    end
+
+    slotOrder = slotOrder + 1
+    local slot = {
+        Container = container,
+        NameObject = object,
+        Connections = {},
+        QuantityConnections = {},
+        Order = slotOrder,
+        Key = nil,
+        Quantity = nil,
+        DisplayValue = nil,
+        UnitValue = nil,
+        Overlay = nil,
+        QuantityObject = nil,
+        TradeRoot = nil,
+        TradePart = nil,
+        TradeSide = nil,
+        RarityTracked = false,
+        IsChroma = isChroma or nil,
+        ColorChanges = 0,
+        LastColorChangeAt = nil,
+        WasVisible = isChainVisible(container)
+            and object.AbsoluteSize.X > 0
+            and isCardContainer(container),
+    }
+
+    local quantityObject = findQuantityObject(container, object)
+    slots[container] = slot
+    textToSlot[object] = slot
+    slot.ListIndex = #slotList + 1
+    slotList[slot.ListIndex] = slot
+
+    table.insert(slot.Connections, object:GetPropertyChangedSignal("Text"):Connect(function()
+        if session.Alive then
+            updateSlot(slot)
+        end
+    end))
+
+    table.insert(slot.Connections, object.AncestryChanged:Connect(function()
+        -- MM2 can reparent an existing label into a rebuilt card.
+        if not session.Alive or slots[slot.Container] ~= slot then
+            return
+        end
+        if not object:IsDescendantOf(PlayerGui) then
+            unregisterSlot(slot)
+        else
+            updateSlot(slot)
+        end
+    end))
+
+    table.insert(slot.Connections, container.AncestryChanged:Connect(function()
+        if session.Alive and slots[slot.Container] == slot then
+            updateSlot(slot)
+        end
+    end))
+
+    if quantityObject then
+        bindQuantity(slot, quantityObject)
+    end
+    updateSlot(slot)
+    return true
+end
+
+unregisterSlot = function(slot)
+    if slots[slot.Container] ~= slot then
+        return
+    end
+
+    slots[slot.Container] = nil
+
+    local index = slot.ListIndex
+    if index then
+        local lastIndex = #slotList
+        local lastSlot = slotList[lastIndex]
+        slotList[index] = lastSlot
+        slotList[lastIndex] = nil
+        if lastSlot and lastSlot ~= slot then
+            lastSlot.ListIndex = index
+        end
+        slot.ListIndex = nil
+    end
+
+    if textToSlot[slot.NameObject] == slot then
+        textToSlot[slot.NameObject] = nil
+    end
+    unbindQuantity(slot)
+    disconnectConnections(slot.Connections)
+
+    local oldRoot = removeTradePart(slot)
+    slot.TradeRoot = nil
+    if oldRoot then
+        local summary = tradeSummaries[oldRoot]
+        if summary then
+            summary.Slots[slot] = nil
+        end
+        updateTradeSummary(oldRoot)
+    end
+    if slot.Overlay and slot.Overlay.Label then
+        slot.Overlay.Label:Destroy()
+    end
+end
+
+refreshAllSlots = function()
+    -- Iterate the stable array: updateSlot may rebind or unregister a card,
+    -- which is unsafe during pairs(slots) and used to break 'next'.
+    local index = 1
+    while index <= #slotList do
+        local slot = slotList[index]
+        if slots[slot.Container] == slot then
+            if slot.TradeRoot or isChainVisible(slot.Container) then
+                updateSlot(slot)
+            else
+                slot.ValuesDirty = true
+            end
+        end
+        if slotList[index] == slot then
+            index = index + 1
+        end
+    end
+end
+
+local function stopTemporaryTextWatch(object)
+    local watch = temporaryTextConnections[object]
+    if watch then
+        for _, connection in ipairs(watch) do
+            connection:Disconnect()
+        end
+        temporaryTextConnections[object] = nil
+    end
+end
+
+local function handleTextObjectImpl(object, watchNextChange)
+    if not session.Alive
+        or (not object:IsA("TextLabel") and not object:IsA("TextButton"))
+        or object.Name == "SupremeValueOverlay"
+        or object.Name == "SupremeTradeYourValue"
+        or object.Name == "SupremeTradeOtherValue"
+        or object.Name == "SupremeTradeResult"
+        or object.Name == "Difference"
+    then
+        return false
+    end
+
+    -- DescendantAdded can report the same card several times while its icon,
+    -- label and parent are inserted. Existing bindings need no new GUI scans.
+    local knownSlot = textToSlot[object]
+    if knownSlot and slots[knownSlot.Container] == knownSlot then
+        return true
+    end
+    if tradeTitles[object] or quantityToSlot[object] then
+        return true
+    end
+
+    local text = object.Text
+    local cachedUnknown = unknownTextScans[object]
+    if cachedUnknown
+        and cachedUnknown.Text == text
+        and cachedUnknown.Revision == valuesRevision
+    then
+        if watchNextChange and not temporaryTextConnections[object] then
+            temporaryTextConnections[object] = {
+                object:GetPropertyChangedSignal("Text"):Connect(function()
+                    if session.Alive and object:IsDescendantOf(PlayerGui) then
+                        handleTextObject(object, false)
+                    end
+                end),
+            }
+        end
+        return false
+    end
+
+    local recognized = false
+    if getTradeTitleSide(text) then
+        recognized = registerTradeTitle(object) or recognized
+    end
+
+    if getQuantityFromText(text) then
+        local slot = findSlotAncestor(object)
+        if slot and slot.NameObject ~= object then
+            bindQuantity(slot, object)
+            updateSlot(slot)
+            recognized = true
+        end
+    end
+
+    local registered, registrationReason = registerSlot(object)
+    if registered then
+        recognized = true
+    end
+
+    if recognized then
+        pendingTexts[object] = nil
+        blockedTabLabels[object] = nil
+        unknownTextScans[object] = nil
+        stopTemporaryTextWatch(object)
+    else
+        -- Cache only names absent from the value index. Known names with an
+        -- unfinished card/layout remain retryable on the next GUI event.
+        if registrationReason == "unknown" then
+            unknownTextScans[object] = {
+                Text = text,
+                Revision = valuesRevision,
+            }
+        end
+        pendingTexts[object] = true
+        if watchNextChange and not temporaryTextConnections[object] then
+            local function retry()
+                if session.Alive and object:IsDescendantOf(PlayerGui) then
+                    handleTextObject(object, false)
+                end
+            end
+            temporaryTextConnections[object] = {
+                object:GetPropertyChangedSignal("Text"):Connect(retry),
+            }
+        end
+    end
+    return recognized
+end
+handleTextObject = handleTextObjectImpl
+
+processPendingTexts = function()
+    task.spawn(function()
+        local objects = {}
+        for object in pairs(pendingTexts) do
+            objects[#objects + 1] = object
+        end
+
+        local processed = 0
+        for _, object in ipairs(objects) do
+            if not session.Alive then
+                return
+            end
+            if object:IsDescendantOf(PlayerGui) then
+                handleTextObject(object, false)
+            else
+                pendingTexts[object] = nil
+                unknownTextScans[object] = nil
+                stopTemporaryTextWatch(object)
+            end
+            processed = processed + 1
+            if processed >= 100 then
+                processed = 0
+                task.wait()
+            end
+        end
+    end)
+end
+
+local function applyCategorySnapshot(category, snapshot)
+    if not VALID_CATEGORIES[category] or type(snapshot) ~= "table" or not next(snapshot) then
+        return false
+    end
+
+    categoryValues[category] = snapshot
+    lastUpdated = os.time()
+    valuesRevision = valuesRevision + 1
+    values = rebuildValues()
+    publishValues()
+    -- Category requests finish independently. refreshAllSlots runs once in
+    -- finishAll instead of rescanning every slot after every single page.
+    return true
+end
+
+local function startHtmlRefresh()
+    if not session.Alive then
+        return
+    end
+
+    local urls = CONFIG.CategoryUrls
+    local completed = {}
+    local completedCount = 0
+    local successfulPages = 0
+    local finished = false
+
+    local function finishAll()
+        if finished then
+            return
+        end
+        finished = true
+        -- Loading UI is independent from slot maintenance: no later error can
+        -- leave the loading card stuck on screen.
+        finishLoading()
+
+        if successfulPages > 0 then
+            saveCache()
+            -- One final pass applies all downloaded categories together.
+            pcall(refreshAllSlots)
+        end
+        pcall(processPendingTexts)
+    end
+
+    local function complete(index, result)
+        if completed[index] or finished or not session.Alive then
+            return
+        end
+        completed[index] = true
+        completedCount = completedCount + 1
+
+        local category = urls[index]:match("/mm2/([^/?]+)") or "unknown"
+        if result.Values then
+            local appliedOk, applied = pcall(applyCategorySnapshot, category, result.Values)
+            if appliedOk and applied then
+                successfulPages = successfulPages + 1
+            end
+        end
+
+        setLoadingProgress(completedCount / #urls)
+        if completedCount == #urls then
+            finishAll()
+        end
+    end
+
+    -- All requests and watchdogs start together. A late result after timeout is
+    -- ignored, so even an executor without cancellable requests cannot hang UI.
+    for index, url in ipairs(urls) do
+        task.delay(CONFIG.RequestTimeout, function()
+            complete(index, { Error = "Request timed out" })
+        end)
+
+        task.spawn(function()
+            local html, fetchError = fetchPage(url)
+            if completed[index] or finished or not session.Alive then
+                return
+            end
+
+            if not html then
+                complete(index, { Error = fetchError })
+                return
+            end
+
+            local category = url:match("/mm2/([^/?]+)") or "unknown"
+            local parseOk, pageValues, pageCount = pcall(parseValues, html, category)
+            if parseOk and pageCount > 0 then
+                complete(index, { Values = pageValues })
+            elseif not parseOk then
+                complete(index, { Error = "Parse error: " .. tostring(pageValues) })
+            else
+                complete(index, { Error = "No numeric items parsed; preserved last-good category" })
+            end
+        end)
+    end
+end
+
+local function startValueRefresh()
+    -- Provider boundary for a future CONFIG.SnapshotUrl: a JSON loader can
+    -- validate its payload, call applyCategorySnapshot per category, and then
+    -- use startHtmlRefresh as fallback. Direct HTML is the active provider now.
+    startHtmlRefresh()
+end
+
+-- One lightweight scheduler replaces per-card size/position/ancestor signals.
+-- It only reacts to tab visibility transitions and unfinished card layouts;
+-- ordinary text, quantity, rarity and Chroma changes remain event-driven.
+local function startInventoryWatchdog()
+    task.spawn(function()
+        while session.Alive do
+            task.wait(0.25)
+            if not session.Alive then
+                break
+            end
+
+            if next(blockedTabLabels) then
+                local blocked = {}
+                for object in pairs(blockedTabLabels) do
+                    blocked[#blocked + 1] = object
+                end
+                for _, object in ipairs(blocked) do
+                    if not object:IsDescendantOf(PlayerGui) then
+                        blockedTabLabels[object] = nil
+                        pendingTexts[object] = nil
+                        stopTemporaryTextWatch(object)
+                    elseif isChainVisible(object) then
+                        handleTextObject(object, false)
+                    end
+                end
+            end
+
+            local index = 1
+            local processed = 0
+            while index <= #slotList do
+                local slot = slotList[index]
+                if slots[slot.Container] == slot and not slot.TradeRoot then
+                    local visible = isChainVisible(slot.Container)
+                    if visible and (
+                        not slot.WasVisible
+                        or slot.ValuesDirty
+                        or slot.OverlaySupported ~= true
+                        or not isCardContainer(slot.Container)
+                    ) then
+                        updateSlot(slot)
+                    end
+                    slot.WasVisible = visible
+                end
+
+                -- unregisterSlot swap-removes from the array. In that case the
+                -- swapped slot at this index is handled before moving forward.
+                if slotList[index] == slot then
+                    index = index + 1
+                end
+                processed = processed + 1
+                if processed >= 250 then
+                    processed = 0
+                    task.wait()
+                    if not session.Alive then
+                        break
+                    end
+                end
+            end
+        end
+    end)
+end
+
+-- While a trade is open, lightly recount its attached slots twice a second.
+-- MM2 removes offered items by hiding cards or clearing icons, which the
+-- property signals do not always report; the recount catches removals and
+-- drops the whole context once the trade window closes. Only slots already
+-- attached to a trade are touched, so idle cost is zero.
+local function startTradeWatchdog()
+    task.spawn(function()
+        while session.Alive do
+            task.wait(0.5)
+            if not session.Alive then
+                break
+            end
+            -- (Re)build trade contexts from visible title labels. MM2 only
+            -- enables the trade ScreenGui, which fires no Visible/AbsoluteSize
+            -- events on the titles, so event-driven creation alone can miss
+            -- the window opening. tryBuildTrade is idempotent for contexts
+            -- that already exist.
+            local records = {}
+            for _, record in pairs(tradeTitles) do
+                records[#records + 1] = record
+            end
+            for _, record in ipairs(records) do
+                if record.Object:IsDescendantOf(PlayerGui) and isChainVisible(record.Object) then
+                    -- Existing contexts are maintained by their own layout
+                    -- signals. The watchdog only rebuilds missing contexts.
+                    if not record.Root or not tradeSummaries[record.Root] then
+                        tryBuildTrade(record)
+                    end
+                end
+            end
+
+            for root, summary in pairs(tradeSummaries) do
+                if summary then
+                    if not root:IsDescendantOf(PlayerGui) or not isChainVisible(root) then
+                        removeTradeContext(root)
+                    elseif not summary.Building then
+                        for slot in pairs(summary.Slots) do
+                            if slots[slot.Container] == slot then
+                                updateSlot(slot)
+                            else
+                                summary.Slots[slot] = nil
+                            end
+                        end
+                        updateTradeSummary(root)
+                    end
+                end
+            end
+        end
+    end)
+end
+
+local function bindViewport()
+    if viewportConnection then
+        viewportConnection:Disconnect()
+        viewportConnection = nil
+    end
+    local camera = workspace.CurrentCamera
+    if camera then
+        viewportConnection = camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+            if not session.Alive then
+                return
+            end
+            for _, slot in ipairs(slotList) do
+                if slots[slot.Container] == slot then
+                    syncOverlay(slot)
+                end
+            end
+        end)
+    end
+end
+
+function session.Stop()
+    if not session.Alive then
+        return
+    end
+    session.Alive = false
+
+    for _, connections in pairs(rootConnections) do
+        disconnectConnections(connections)
+    end
+    rootConnections = {}
+    if playerGuiAddedConnection then
+        playerGuiAddedConnection:Disconnect()
+    end
+    if playerGuiRemovingConnection then
+        playerGuiRemovingConnection:Disconnect()
+    end
+    if cameraConnection then
+        cameraConnection:Disconnect()
+    end
+    if viewportConnection then
+        viewportConnection:Disconnect()
+    end
+
+    for _, watch in pairs(temporaryTextConnections) do
+        for _, connection in ipairs(watch) do
+            connection:Disconnect()
+        end
+    end
+    temporaryTextConnections = {}
+
+    local roots = {}
+    for root in pairs(tradeSummaries) do
+        table.insert(roots, root)
+    end
+    for _, root in ipairs(roots) do
+        removeTradeContext(root)
+    end
+
+    local records = {}
+    for _, record in pairs(tradeTitles) do
+        table.insert(records, record)
+    end
+    for _, record in ipairs(records) do
+        disconnectConnections(record.Connections)
+        tradeTitles[record.Object] = nil
+    end
+
+    local activeSlots = {}
+    for _, slot in pairs(slots) do
+        table.insert(activeSlots, slot)
+    end
+    for _, slot in ipairs(activeSlots) do
+        unregisterSlot(slot)
+    end
+
+    if loading then
+        loading.Gui:Destroy()
+        loading = nil
+    end
+    if storage[SESSION_KEY] == session then
+        storage[SESSION_KEY] = nil
+    end
+end
+
+createLoadingMenu()
+loadLocalValues()
+
+local queuedSubtreeScans = {}
+local subtreeScanScheduled = false
+
+local function queueMM2SubtreeScan(object)
+    queuedSubtreeScans[object] = true
+    if subtreeScanScheduled then
+        return
+    end
+    subtreeScanScheduled = true
+
+    task.defer(function()
+        subtreeScanScheduled = false
+        local batch = queuedSubtreeScans
+        queuedSubtreeScans = {}
+        if not session.Alive then
+            return
+        end
+
+        for root in pairs(batch) do
+            if root:IsDescendantOf(PlayerGui) then
+                -- If both a parent and its children arrived in the same frame,
+                -- scanning the parent once covers the whole inserted subtree.
+                local ancestor = root.Parent
+                local covered = false
+                while ancestor and ancestor ~= PlayerGui do
+                    if batch[ancestor] then
+                        covered = true
+                        break
+                    end
+                    ancestor = ancestor.Parent
+                end
+                if not covered then
+                    local scanned = 0
+                    for _, child in ipairs(root:GetDescendants()) do
+                        if child:IsA("TextLabel") or child:IsA("TextButton") then
+                            handleTextObject(child, true)
+                        end
+                        scanned = scanned + 1
+                        if scanned >= 250 then
+                            scanned = 0
+                            task.wait()
+                        end
+                    end
+                end
+            end
+        end
+    end)
+end
+
+local function onMM2DescendantAdded(object)
+    if not session.Alive then
+        return
+    end
+    if object:IsA("TextLabel") or object:IsA("TextButton") then
+        handleTextObject(object, true)
+    elseif object:IsA("ImageButton") or object:IsA("ImageLabel") then
+        -- If the icon arrived after its name label, retry only its card.
+        local parent = object.Parent
+        if parent then
+            for _, child in ipairs(parent:GetDescendants()) do
+                if child:IsA("TextLabel") or child:IsA("TextButton") then
+                    handleTextObject(child, false)
+                end
+            end
+        end
+    elseif object:IsA("GuiObject") then
+        queueMM2SubtreeScan(object)
+    end
+end
+
+local function onMM2DescendantRemoving(object)
+    if not session.Alive then
+        return
+    end
+
+    pendingTexts[object] = nil
+    blockedTabLabels[object] = nil
+    unknownTextScans[object] = nil
+    stopTemporaryTextWatch(object)
+
+    if tradeTitles[object] then
+        unregisterTradeTitle(tradeTitles[object])
+    end
+    if tradeSummaries[object] then
+        removeTradeContext(object)
+    end
+    if slots[object] then
+        unregisterSlot(slots[object])
+    end
+    if textToSlot[object] then
+        unregisterSlot(textToSlot[object])
+    end
+    if quantityToSlot[object] then
+        local slot = quantityToSlot[object]
+        unbindQuantity(slot)
+        updateSlot(slot)
+    end
+end
+
+local function bindMM2Root(root)
+    if not session.Alive or not MM2_GUI_ROOTS[root.Name] or rootConnections[root] then
+        return
+    end
+
+    local connections = {}
+    rootConnections[root] = connections
+    table.insert(connections, root.DescendantAdded:Connect(onMM2DescendantAdded))
+    table.insert(connections, root.DescendantRemoving:Connect(onMM2DescendantRemoving))
+
+    -- One bootstrap pass per MM2 root, split across frames to avoid a startup
+    -- spike. No PlayerGui-wide scan and no connections on companion GUIs.
+    task.spawn(function()
+        local descendants = root:GetDescendants()
+        for index, object in ipairs(descendants) do
+            if not session.Alive then
+                return
+            end
+            if object:IsA("TextLabel") or object:IsA("TextButton") then
+                handleTextObject(object, false)
+            end
+            if index % 150 == 0 then
+                task.wait()
+                if not root:IsDescendantOf(PlayerGui) then
+                    return
+                end
+            end
+        end
+    end)
+end
+
+playerGuiAddedConnection = PlayerGui.ChildAdded:Connect(bindMM2Root)
+playerGuiRemovingConnection = PlayerGui.ChildRemoved:Connect(function(root)
+    local connections = rootConnections[root]
+    if connections then
+        disconnectConnections(connections)
+        rootConnections[root] = nil
+    end
+end)
+
+for _, root in ipairs(PlayerGui:GetChildren()) do
+    bindMM2Root(root)
+end
+
+cameraConnection = workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindViewport)
+bindViewport()
+startValueRefresh()
+startInventoryWatchdog()
+startTradeWatchdog()
+
+end -- main
+
+local ok, startupError = xpcall(main, function(errorMessage)
+    return tostring(errorMessage)
+end)
+
+if not ok then
+    pcall(function()
+        local player = game:GetService("Players").LocalPlayer
+        local gui = Instance.new("ScreenGui")
+        gui.Name = "MM2ValuesStartupError"
+        gui.ResetOnSpawn = false
+        gui.DisplayOrder = 10001
+
+        local label = Instance.new("TextLabel")
+        label.AnchorPoint = Vector2.new(0.5, 0)
+        label.Position = UDim2.new(0.5, 0, 0, 20)
+        label.Size = UDim2.new(0.8, 0, 0, 90)
+        label.BackgroundColor3 = Color3.fromRGB(70, 10, 15)
+        label.TextColor3 = Color3.fromRGB(255, 230, 230)
+        label.Font = Enum.Font.GothamBold
+        label.TextSize = 14
+        label.TextWrapped = true
+        label.Text = "MM2 Values startup error:\n" .. tostring(startupError)
+        label.Parent = gui
+        gui.Parent = player:WaitForChild("PlayerGui")
+    end)
+end
